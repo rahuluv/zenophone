@@ -1,10 +1,10 @@
-name: Build Full-Modified Redroid 12 Image (GHCR)
+name: Build Full-Modified Redroid 12 Images (x86_64 + ARM64 GHCR)
 
 on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "Image variant: full (MindTheGapps+Magisk+libndk+Widevine) or microg (Magisk+libndk+Widevine)"
+        description: "Image variant: full (MindTheGapps+Magisk+Widevine/libndk) or microg (Magisk+libndk)"
         required: true
         default: "full"
         type: choice
@@ -19,13 +19,23 @@ on:
         options:
           - "12.0.0"
           - "11.0.0"
+      target_arch:
+        description: "Target architecture(s): both (x86_64 Codespaces/VPS + ARM64 Oracle Cloud), amd64, or arm64"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - amd64
+          - arm64
 
 permissions:
   contents: read
   packages: write
 
 jobs:
-  build-and-push:
+  build-amd64:
+    if: inputs.target_arch == 'both' || inputs.target_arch == 'amd64'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,30 +61,54 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute lowercase image tag
-        id: meta
+      - name: Build and push x86_64 full-modified Redroid image
         run: |
           OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           REPO_NAME="$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')"
           MAJOR_VER="$(echo "${{ inputs.android_version }}" | cut -d. -f1)"
           IMAGE_TAG="ghcr.io/${OWNER_LOWER}/${REPO_NAME}:android${MAJOR_VER}-${{ inputs.variant }}"
-          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "Building image: ${IMAGE_TAG}"
-
-      - name: Build and push full-modified Redroid image
-        run: |
           chmod +x builder/build-image.sh
           ./builder/build-image.sh \
             --android "${{ inputs.android_version }}" \
             --variant "${{ inputs.variant }}" \
-            --tag "${{ steps.meta.outputs.image_tag }}" \
+            --tag "${IMAGE_TAG}" \
             --push
 
-      - name: Summary
+  build-arm64:
+    if: inputs.target_arch == 'both' || inputs.target_arch == 'arm64'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
         run: |
-          echo "### ZenoPhone Redroid Image Built!" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Image:** \`${{ steps.meta.outputs.image_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Variant:** \`${{ inputs.variant }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Mods included:** Magisk Root + Zygisk, libndk ARM translation, Widevine DRM L3, ZenoPhone overlay$( [ '${{ inputs.variant }}' = 'full' ] && echo ', MindTheGapps (Play Store)' || echo ' (MicroG installed post-boot)' )" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "> Note: Make sure package visibility is set to Public (or log in via \`docker login ghcr.io\`) so Codespaces can pull it automatically." >> "$GITHUB_STEP_SUMMARY"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lzip python3-venv python3-pip unzip
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Oracle Cloud ARM64 (_64only) Redroid image
+        run: |
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')"
+          MAJOR_VER="$(echo "${{ inputs.android_version }}" | cut -d. -f1)"
+          ANDROID_TAG="${{ inputs.android_version }}"
+          if [ "${ANDROID_TAG}" = "12.0.0" ]; then
+            ANDROID_TAG="12.0.0_64only"
+          fi
+          IMAGE_TAG="ghcr.io/${OWNER_LOWER}/${REPO_NAME}:android${MAJOR_VER}-arm64-${{ inputs.variant }}"
+          chmod +x builder/build-image.sh
+          ./builder/build-image.sh \
+            --android "${ANDROID_TAG}" \
+            --variant "${{ inputs.variant }}" \
+            --tag "${IMAGE_TAG}" \
+            --push

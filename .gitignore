@@ -1,11 +1,15 @@
 # Runtime state, VM disk images, SSH keys, logs, and local build artifacts
 .zenophone/
 .env
+node_modules/
+package-lock.json
+apps/*/dist/
 *.img
 *.qcow2
 *.iso
 *.log
 *.pid
+*.tar.zst
 builder/work/
 builder/downloads/
 __pycache__/

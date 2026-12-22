@@ -1,0 +1,25 @@
+# Always-On ZenoPhone Studio Hub (Oracle Cloud Always Free / Linux VPS)
+# Run: docker compose -f docker-compose.hub.yml up -d --build
+services:
+  zenophone-hub:
+    image: node:22-bookworm
+    container_name: zenophone-hub
+    restart: unless-stopped
+    network_mode: host
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - ZENOPHONE_PORT=${ZENOPHONE_PORT:-3000}
+      - ZENOPHONE_HOST=0.0.0.0
+      - ZENOPHONE_ADMIN_PASSWORD=${ZENOPHONE_ADMIN_PASSWORD:-}
+      - ZENOPHONE_PUBLIC_URL=${ZENOPHONE_PUBLIC_URL:-}
+    command: >
+      bash -lc "
+        if ! command -v adb >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends android-tools-adb curl; fi &&
+        if [ ! -d node_modules ]; then npm install; fi &&
+        if [ ! -f apps/control-plane/dist/server.js ] || [ ! -f apps/web/dist/index.html ]; then npm run build; fi &&
+        node apps/control-plane/dist/server.js
+      "
+

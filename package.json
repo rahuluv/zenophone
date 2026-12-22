@@ -1,0 +1,24 @@
+{
+  "name": "zenophone",
+  "version": "2.0.0",
+  "private": true,
+  "description": "ZenoPhone Studio — AI-Powered Multi-Node Cloud Phone & Real Device Control Plane with Native MCP Server",
+  "workspaces": [
+    "apps/control-plane",
+    "apps/node-agent",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @zenophone/web && npm run build -w @zenophone/control-plane && npm run build -w @zenophone/node-agent",
+    "dev:server": "npm run dev -w @zenophone/control-plane",
+    "dev:web": "npm run dev -w @zenophone/web",
+    "start": "node apps/control-plane/dist/server.js",
+    "agent": "node apps/node-agent/dist/index.js",
+    "mcp:stdio": "node apps/control-plane/dist/mcp-stdio.js",
+    "typecheck": "npm run typecheck -w @zenophone/control-plane && npm run typecheck -w @zenophone/node-agent && npm run typecheck -w @zenophone/web"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
+

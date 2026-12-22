@@ -91,7 +91,7 @@ fi
 "$WORK_DIR/.venv/bin/pip" install --quiet --upgrade pip
 "$WORK_DIR/.venv/bin/pip" install --quiet -r "$SCRIPT_DIR/requirements.txt"
 
-BUILD_FLAGS=("-a" "$ANDROID_VERSION" "-m" "-w")
+BUILD_FLAGS=("-a" "$ANDROID_VERSION" "-m")
 TAG_PARTS=("$ANDROID_VERSION")
 
 if [[ "$VARIANT" == "full" ]]; then
@@ -108,7 +108,16 @@ else
   echo "INFO: Native ARM host ($ARCH) detected -> skipping libndk x86->ARM translation."
 fi
 
-TAG_PARTS+=("magisk" "widevine")
+TAG_PARTS+=("magisk")
+
+# Widevine prebuilts in redroid-script exist for x86_64 (11/12/13) and arm64 (11.0.0)
+if [[ ("$ARCH" == "x86_64" && ("$ANDROID_VERSION" == "11.0.0" || "$ANDROID_VERSION" == "12.0.0" || "$ANDROID_VERSION" == "13.0.0")) || ("$ARCH" == "aarch64" && "$ANDROID_VERSION" == "11.0.0") ]]; then
+  BUILD_FLAGS+=("-w")
+  TAG_PARTS+=("widevine")
+else
+  echo "INFO: Skipping Widevine L3 for ${ARCH}/${ANDROID_VERSION} (not published in upstream prebuilts)."
+fi
+
 IFS="_" BASE_MOD_TAG="redroid/redroid:${TAG_PARTS[*]}"
 unset IFS
 

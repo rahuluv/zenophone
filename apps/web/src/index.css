@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #28344d #090b10;
+  }
+}
+
+.glass-card {
+  background: linear-gradient(180deg, rgba(22, 28, 44, 0.92) 0%, rgba(15, 20, 32, 0.94) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+

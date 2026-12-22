@@ -12,6 +12,7 @@ chmod +x "$ROOT_DIR/zenophone.sh" \
   "$ROOT_DIR/scripts/phone.sh" \
   "$ROOT_DIR/scripts/post-boot.sh" \
   "$ROOT_DIR/scripts/doctor.sh" \
+  "$ROOT_DIR/scripts/join-node.sh" \
   "$ROOT_DIR/panels/attach-webrtc-agent.sh"
 
 # Create .env from example if missing
@@ -27,21 +28,24 @@ else
   echo "[ZenoPhone] WARNING: /dev/kvm not found. QEMU will fall back to slower software emulation."
 fi
 
-mkdir -p "$ROOT_DIR/.zenophone/vm" "$ROOT_DIR/.zenophone/webrtc-data"
+mkdir -p "$ROOT_DIR/.zenophone/vm" "$ROOT_DIR/.zenophone/webrtc-data" "$ROOT_DIR/.zenophone/snapshots"
+
+# Pre-install & build ZenoPhone Studio UI + Control Plane + MCP Server if Node 22+ is available
+if command -v node >/dev/null 2>&1; then
+  echo "[ZenoPhone] Installing & building ZenoPhone Studio v2.0..."
+  npm install --no-audit --no-fund && npm run build || true
+fi
 
 cat <<'EOF'
 
 ============================================================
-  ZenoPhone (Full Modified Redroid Android 12) Ready!
+  ZenoPhone Studio v2.0 Ready!
 ============================================================
   Quick Start:
-    ./zenophone.sh doctor   # Check KVM, Docker, disk & RAM
-    ./zenophone.sh up       # Boot KVM VM + Redroid 12 + Web Panels
-    ./zenophone.sh status   # View running phones & panel URLs
-
-  Browser Panels (open from Codespaces Ports tab):
-    - Port 8000 : ws-scrcpy (Best for Codespaces HTTPS)
-    - Port 8443 : ScrcpyOverWebRTC (admin / admin123)
+    ./zenophone.sh doctor        # Check KVM, Docker, Node 22, disk & RAM
+    ./zenophone.sh up            # Boot KVM VM + Redroid 12 + ZenoPhone Studio (:3000)
+    ./zenophone.sh studio start  # Launch/restart Studio UI + /mcp Server (:3000)
+    ./zenophone.sh status        # View running phones, Studio UI & MCP URLs
 ============================================================
 
 EOF
