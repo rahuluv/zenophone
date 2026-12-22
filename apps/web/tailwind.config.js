@@ -4,17 +4,19 @@ export default {
   theme: {
     extend: {
       colors: {
-        obsidian: '#090B10',
-        surface: '#111622',
-        panel: '#161C2C',
-        border: '#222B3E',
+        canvas: '#09090B',
+        chrome: '#0D0D10',
+        sidebar: '#101013',
+        surface: '#151519',
+        elevated: '#1C1C22',
+        line: '#23232A',
+        'line-strong': '#32323C',
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
     },
   },
   plugins: [],
 };
-

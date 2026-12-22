@@ -3,14 +3,71 @@
 @tailwind utilities;
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: #28344d #090b10;
+    scrollbar-color: #27272f transparent;
   }
 }
 
-.glass-card {
-  background: linear-gradient(180deg, rgba(22, 28, 44, 0.92) 0%, rgba(15, 20, 32, 0.94) 100%);
-  border: 1px solid rgba(148, 163, 184, 0.12);
+.app-drag {
+  -webkit-app-region: drag;
 }
 
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Crisp desktop hairline surface */
+.desk-panel {
+  background: #141418;
+  border: 1px solid #23232a;
+}
+
+.desk-input {
+  background: #0b0b0e;
+  border: 1px solid #26262e;
+  color: #f4f4f5;
+  transition: border-color 120ms ease;
+}
+
+.desk-input:focus {
+  border-color: #52525b;
+  outline: none;
+}
+
+/* Command palette (cmdk) polish */
+[cmdk-group-heading] {
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #71717a;
+}
+
+[cmdk-item] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: #d4d4d8;
+  cursor: pointer;
+}
+
+[cmdk-item][data-selected='true'] {
+  background: #222229;
+  color: #fafafa;
+}

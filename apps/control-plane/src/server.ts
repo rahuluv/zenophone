@@ -12,6 +12,7 @@ import { AiCopilotEngine } from './ai/copilot.js';
 import { ZenoDatabase } from './db/database.js';
 import { RemoteAgentHub } from './fleet/agent-hub.js';
 import { FleetManager } from './fleet/manager.js';
+import { GitHubCodespacesBridge, type LinkedRemoteHub } from './github/codespaces.js';
 import { createZenoMcpServer } from './mcp/mcp-server.js';
 import { loadSpoofProfiles, saveSpoofProfile } from './profiles.js';
 import { ScreenStreamManager } from './stream/scrcpy-stream.js';
@@ -43,6 +44,7 @@ async function main() {
   const streams = new ScreenStreamManager(ROOT_DIR);
   const fleet = new FleetManager(ROOT_DIR, db, agentHub, streams);
   const copilot = new AiCopilotEngine(fleet);
+  const github = new GitHubCodespacesBridge(db);
 
   await fleet.refreshLocalTelemetry().catch(() => {});
   const telemetryTimer = setInterval(() => {
@@ -590,6 +592,105 @@ async function main() {
   app.get('/api/audit', async (req) => {
     const limit = Math.min(200, Number((req.query as Record<string, string>)?.limit || 60));
     return db.listAuditLogs(limit);
+  });
+
+  // =========================================================================
+  // GitHub Codespaces Live Fetch, Lifecycle & Remote Hub Links
+  // =========================================================================
+  app.get('/api/github/status', async () => github.getAuthStatus());
+
+  app.post('/api/github/token', async (req, reply) => {
+    const { token } = (req.body as { token?: string }) || {};
+    if (!token) {
+      github.clearToken();
+      return { connected: false };
+    }
+    github.setToken(token);
+    const status = await github.getAuthStatus();
+    if (!status.connected) {
+      github.clearToken();
+      return reply.code(401).send({ error: status.error || 'Invalid GitHub token' });
+    }
+    db.logAudit({ source: 'ui', action: 'github.connected', detail: { login: status.login } });
+    return status;
+  });
+
+  app.get('/api/github/codespaces', async (_req, reply) => {
+    try {
+      const codespaces = await github.listCodespaces();
+      return { codespaces };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/github/codespaces/:name/start', async (req, reply) => {
+    const { name } = req.params as { name: string };
+    try {
+      const res = await github.startCodespace(name);
+      db.logAudit({ source: 'ui', action: 'codespace.start', detail: { name } });
+      return res;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/github/codespaces/:name/stop', async (req, reply) => {
+    const { name } = req.params as { name: string };
+    try {
+      const res = await github.stopCodespace(name);
+      db.logAudit({ source: 'ui', action: 'codespace.stop', detail: { name } });
+      return res;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/github/codespaces', async (req, reply) => {
+    const body = (req.body as { repository?: string; branch?: string; machine?: string; location?: string }) || {};
+    try {
+      const res = await github.createCodespace(body);
+      db.logAudit({ source: 'ui', action: 'codespace.create', detail: body });
+      return res;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/remote-hubs', async () => github.listRemoteHubs());
+
+  app.post('/api/remote-hubs', async (req, reply) => {
+    const body = req.body as Partial<LinkedRemoteHub>;
+    if (!body?.studioUrl) return reply.code(400).send({ error: 'studioUrl is required' });
+    const cleanUrl = body.studioUrl.trim().replace(/\/$/, '');
+    const id = body.id || `hub-${crypto.randomBytes(4).toString('hex')}`;
+    const csMatch = /^https:\/\/([a-z0-9-]+)-(3000|8000|8443)\.app\.github\.dev/i.exec(cleanUrl);
+    const hub: LinkedRemoteHub = {
+      id,
+      name: body.name || (csMatch ? csMatch[1] : new URL(cleanUrl).host),
+      kind: body.kind || (csMatch ? 'codespace' : 'vps'),
+      studioUrl: csMatch ? `https://${csMatch[1]}-3000.app.github.dev` : cleanUrl,
+      wsScrcpyUrl:
+        body.wsScrcpyUrl || (csMatch ? `https://${csMatch[1]}-8000.app.github.dev` : undefined),
+      apiKey: body.apiKey,
+      codespaceName: body.codespaceName || csMatch?.[1],
+      createdAt: new Date().toISOString(),
+    };
+    const probe = await github.probeRemoteHub(hub.studioUrl, hub.apiKey);
+    const hubs = github.saveRemoteHub(hub);
+    return { hub, hubs, probe };
+  });
+
+  app.delete('/api/remote-hubs/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    return { hubs: github.removeRemoteHub(id) };
+  });
+
+  app.get('/api/remote-hubs/:id/probe', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const hub = github.listRemoteHubs().find((h) => h.id === id);
+    if (!hub) return reply.code(404).send({ error: 'Remote hub not found' });
+    return github.probeRemoteHub(hub.studioUrl, hub.apiKey);
   });
 
   // =========================================================================

@@ -54,8 +54,8 @@ ensure_node22() {
 ensure_studio_built() {
   ensure_node22
   if [[ ! -d "$ROOT_DIR/node_modules" ]]; then
-    echo "[Studio] Installing npm workspaces (one-time)..."
-    (cd "$ROOT_DIR" && npm install)
+    echo "[Studio] Installing headless npm workspaces (skipping Electron on server)..."
+    (cd "$ROOT_DIR" && npm install -w @zenophone/control-plane -w @zenophone/web -w @zenophone/node-agent --no-audit --no-fund)
   fi
   if [[ ! -f "$ROOT_DIR/apps/control-plane/dist/server.js" || ! -f "$ROOT_DIR/apps/web/dist/index.html" ]]; then
     echo "[Studio] Building ZenoPhone Studio Web UI + Control Plane + MCP Server..."

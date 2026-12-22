@@ -1,0 +1,15 @@
+{
+  "name": "@zenophone/desktop",
+  "version": "2.0.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dev": "ZENOPHONE_DEV=1 electron ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.1.5"
+  }
+}
+

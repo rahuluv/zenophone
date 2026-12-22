@@ -89,6 +89,45 @@ export interface AuditItem {
   created_at: string;
 }
 
+export interface GitHubUserInfo {
+  connected: boolean;
+  login?: string;
+  name?: string;
+  avatarUrl?: string;
+  error?: string;
+}
+
+export interface GitHubCodespaceItem {
+  name: string;
+  displayName: string;
+  state: string;
+  repository: string;
+  branch: string;
+  location: string;
+  machineName: string;
+  cpus: number;
+  memoryGb: number;
+  storageGb: number;
+  webUrl: string;
+  studioUrl: string;
+  wsScrcpyUrl: string;
+  webrtcUrl: string;
+  lastUsedAt: string;
+  createdAt: string;
+  idleTimeoutMinutes: number;
+}
+
+export interface LinkedRemoteHub {
+  id: string;
+  name: string;
+  kind: 'codespace' | 'oracle' | 'vps';
+  studioUrl: string;
+  wsScrcpyUrl?: string;
+  apiKey?: string;
+  codespaceName?: string;
+  createdAt: string;
+}
+
 export interface OverviewResponse {
   publicUrl: string;
   authEnabled: boolean;

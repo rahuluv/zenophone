@@ -324,9 +324,9 @@ export const PhoneCanvas: React.FC<Props> = ({
 
   return (
     <div className="relative inline-flex flex-col items-center">
-      {/* Sleek hardware phone frame */}
-      <div className="relative rounded-[28px] border-2 border-slate-700/80 bg-black p-2 shadow-[0_24px_80px_rgba(0,0,0,0.65)] ring-1 ring-white/5">
-        <div className="relative overflow-hidden rounded-[20px] bg-slate-950">
+      {/* Crisp matte monochrome hardware bezel */}
+      <div className="relative rounded-[24px] border border-zinc-800 bg-[#050507] p-[7px] shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
+        <div className="relative overflow-hidden rounded-[18px] bg-black">
           <canvas
             ref={canvasRef}
             tabIndex={0}
@@ -351,27 +351,27 @@ export const PhoneCanvas: React.FC<Props> = ({
           {/* AI Copilot target highlight */}
           {aiPct && (
             <div
-              className="pointer-events-none absolute -ml-5 -mt-5 flex h-10 w-10 items-center justify-center rounded-full border-2 border-violet-400 bg-violet-500/25 shadow-[0_0_20px_rgba(167,139,250,0.75)]"
+              className="pointer-events-none absolute -ml-4 -mt-4 flex h-8 w-8 items-center justify-center rounded-full border-2 border-amber-400 bg-amber-400/20"
               style={{ left: `${aiPct.x}%`, top: `${aiPct.y}%` }}
             >
-              <span className="h-2 w-2 rounded-full bg-violet-300" />
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
             </div>
           )}
 
           {/* Connecting / status overlay */}
           {status !== 'live' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 px-4 text-center backdrop-blur-sm">
-              <div className="mb-3 h-7 w-7 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
-              <div className="text-xs font-medium text-slate-200">
-                {status === 'connecting' ? 'Connecting live Android display...' : 'Stream reconnecting or device offline'}
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 px-4 text-center">
+              <div className="mb-3 h-5 w-5 animate-spin rounded-full border-2 border-zinc-300 border-t-transparent" />
+              <div className="text-xs font-medium text-zinc-200">
+                {status === 'connecting' ? 'Connecting display...' : 'Display offline'}
               </div>
-              <div className="mt-1 font-mono text-[10px] text-slate-400">{phoneId}</div>
+              <div className="mt-1 font-mono text-[10px] text-zinc-500">{phoneId}</div>
             </div>
           )}
 
           {/* Subtle stream mode badge */}
-          <div className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-emerald-300 backdrop-blur">
-            {activeMode === 'h264' ? 'H.264 WebCodecs' : activeMode === 'png' ? 'Live Frame' : 'Sync'}
+          <div className="pointer-events-none absolute right-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-zinc-300">
+            {activeMode === 'h264' ? 'H.264' : activeMode === 'png' ? 'PNG' : '...'}
           </div>
         </div>
       </div>

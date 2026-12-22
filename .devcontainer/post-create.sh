@@ -32,8 +32,8 @@ mkdir -p "$ROOT_DIR/.zenophone/vm" "$ROOT_DIR/.zenophone/webrtc-data" "$ROOT_DIR
 
 # Pre-install & build ZenoPhone Studio UI + Control Plane + MCP Server if Node 22+ is available
 if command -v node >/dev/null 2>&1; then
-  echo "[ZenoPhone] Installing & building ZenoPhone Studio v2.0..."
-  npm install --no-audit --no-fund && npm run build || true
+  echo "[ZenoPhone] Installing & building ZenoPhone Studio v2.0 (headless server workspaces)..."
+  npm install -w @zenophone/control-plane -w @zenophone/web -w @zenophone/node-agent --no-audit --no-fund && npm run build || true
 fi
 
 cat <<'EOF'

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Check, Copy, Key, Plus, Sparkles, Terminal, Trash2 } from 'lucide-react';
+import { Check, Copy, Plus, Trash2 } from 'lucide-react';
 import { api, type ApiKeyItem, type AuditItem } from '../lib/api';
 
 interface Props {
@@ -7,19 +7,18 @@ interface Props {
 }
 
 const MCP_TOOLS = [
-  { name: 'fleet_status', desc: 'Full status of all servers & Android phones' },
-  { name: 'list_nodes / list_phones', desc: 'Inspect compute nodes & connected phones' },
-  { name: 'create_phone', desc: 'Auto-rotate & boot full-modified Android 12 phone' },
-  { name: 'add_real_phone', desc: 'Pair & connect real physical Android via Wireless ADB' },
-  { name: 'rotate_phone', desc: 'Migrate phone across Codespace <-> Oracle <-> Docker' },
-  { name: 'phone_screenshot', desc: 'Returns live PNG image directly to multimodal LLMs' },
-  { name: 'phone_ui_tree', desc: 'Compact clickable Android UI tree with [x, y] centers' },
-  { name: 'phone_tap / phone_long_press', desc: 'Tap by coordinates OR semantic text / elementId' },
-  { name: 'phone_swipe / phone_type / phone_key', desc: 'Full touch gesture, typing, and hardware keys' },
-  { name: 'phone_open_app / phone_open_url', desc: 'Launch installed apps or deep-links' },
-  { name: 'phone_shell / phone_list_apps', desc: 'Run ADB shell commands & inspect apps' },
-  { name: 'phone_set_environment', desc: 'Configure Mock GPS coordinates & HTTP Proxy' },
-  { name: 'group_sync_action', desc: 'Broadcast synchronized actions across N phones' },
+  ['fleet_status', 'Nodes, health scores & all active phones'],
+  ['create_phone', 'Boot full-modified Android 12 on auto/target server'],
+  ['add_real_phone', 'Pair (6-digit code) & connect real physical phone'],
+  ['rotate_phone', 'Migrate phone across Codespace / Oracle / Docker'],
+  ['phone_screenshot', 'Multimodal PNG screen image for Vision LLMs'],
+  ['phone_ui_tree', 'Compact clickable UI tree with exact [x, y] centers'],
+  ['phone_tap', 'Tap coordinates OR semantic text / elementId'],
+  ['phone_swipe / type / key', 'Full gestures, text input & hardware keys'],
+  ['phone_open_app / url', 'Launch apps or deep-links'],
+  ['phone_shell / list_apps', 'Run ADB shell commands & inspect apps'],
+  ['phone_set_environment', 'Set Mock GPS coordinates & HTTP proxy'],
+  ['group_sync_action', 'Broadcast synchronized inputs across N phones'],
 ];
 
 export const McpHubPage: React.FC<Props> = ({ onToast }) => {
@@ -34,13 +33,10 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
   const [configTab, setConfigTab] = useState<'http' | 'stdio'>('http');
   const [copied, setCopied] = useState(false);
 
-  // BYOK AI Copilot config
   const [provider, setProvider] = useState<'gemini' | 'openai' | 'anthropic' | 'ollama'>('gemini');
   const [model, setModel] = useState('gemini-2.5-flash');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
-  const [hasKey, setHasKey] = useState(false);
-
   const [audit, setAudit] = useState<AuditItem[]>([]);
 
   const loadAll = async () => {
@@ -48,7 +44,7 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
       const [k, c, aiCfg, logs] = await Promise.all([
         api<ApiKeyItem[]>('/api/mcp/keys'),
         api<typeof mcpConfig>('/api/mcp/config'),
-        api<{ provider: typeof provider; model: string; apiKey: string; baseUrl?: string; hasKey: boolean }>('/api/ai/config'),
+        api<{ provider: typeof provider; model: string; apiKey: string; baseUrl?: string }>('/api/ai/config'),
         api<AuditItem[]>('/api/audit?limit=30'),
       ]);
       setKeys(k);
@@ -57,7 +53,6 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
       setModel(aiCfg.model);
       setApiKey(aiCfg.apiKey || '');
       setBaseUrl(aiCfg.baseUrl || '');
-      setHasKey(aiCfg.hasKey);
       setAudit(logs);
     } catch {
       // ignore
@@ -68,7 +63,7 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
     void loadAll();
   }, []);
 
-  const activeSnippet = mcpConfig
+  const snippet = mcpConfig
     ? JSON.stringify(
         configTab === 'http' ? mcpConfig.antigravityOrCursorConfig : mcpConfig.stdioConfig,
         null,
@@ -76,110 +71,80 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
       )
     : '';
 
-  const copySnippet = async () => {
-    await navigator.clipboard.writeText(activeSnippet);
-    setCopied(true);
-    onToast('Copied MCP JSON configuration!');
-    setTimeout(() => setCopied(false), 1800);
-  };
-
-  const saveAi = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api('/api/ai/config', {
-        method: 'POST',
-        body: JSON.stringify({ provider, model, apiKey, baseUrl }),
-      });
-      onToast(`Saved AI Copilot settings (${provider} / ${model})`);
-      void loadAll();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white">AI & MCP Integration Hub</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Connect Antigravity, Claude Desktop, Cursor, or any MCP client directly to ZenoPhone — and configure the built-in BYOK AI Copilot.
+    <div className="space-y-5">
+      <div className="border-b border-line pb-4">
+        <h1 className="text-base font-semibold tracking-tight text-zinc-100">MCP Server & AI Agents</h1>
+        <p className="mt-0.5 text-xs text-zinc-500">
+          Connect Antigravity, Claude Desktop, or Cursor via native Model Context Protocol (/mcp) and configure BYOK Copilot models.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Left: MCP Server Config & API Keys */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         <div className="space-y-5 xl:col-span-7">
-          <div className="glass-card rounded-2xl p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-violet-400" />
-                <h2 className="text-sm font-semibold text-white">Connect External AI via MCP</h2>
-              </div>
-              <div className="flex gap-1 rounded-lg bg-obsidian p-1 text-[11px]">
+          {/* MCP JSON Config */}
+          <div className="desk-panel rounded-lg p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-100">MCP Client Config</span>
+              <div className="flex gap-1 rounded border border-line bg-canvas p-0.5 text-[11px]">
                 <button
                   onClick={() => setConfigTab('http')}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    configTab === 'http' ? 'bg-violet-600 text-white' : 'text-slate-400'
-                  }`}
+                  className={`rounded px-2 py-0.5 ${configTab === 'http' ? 'bg-elevated text-zinc-100' : 'text-zinc-500'}`}
                 >
-                  Streamable HTTP (/mcp)
+                  Streamable HTTP
                 </button>
                 <button
                   onClick={() => setConfigTab('stdio')}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    configTab === 'stdio' ? 'bg-violet-600 text-white' : 'text-slate-400'
-                  }`}
+                  className={`rounded px-2 py-0.5 ${configTab === 'stdio' ? 'bg-elevated text-zinc-100' : 'text-zinc-500'}`}
                 >
-                  Local Stdio
+                  Stdio
                 </button>
               </div>
             </div>
 
             {mcpConfig && (
-              <div className="mt-3 rounded-xl border border-slate-800 bg-obsidian p-3">
+              <div className="mt-3 rounded-md border border-line bg-canvas p-3">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="font-mono text-[11px] text-violet-300">{mcpConfig.mcpHttpUrl}</span>
+                  <span className="font-mono text-[11px] text-zinc-400">{mcpConfig.mcpHttpUrl}</span>
                   <button
-                    onClick={() => void copySnippet()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(snippet);
+                      setCopied(true);
+                      onToast('Copied MCP JSON');
+                      setTimeout(() => setCopied(false), 1600);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-zinc-200 hover:border-line-strong"
                   >
                     {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    Copy Config
+                    Copy
                   </button>
                 </div>
-                <pre className="overflow-x-auto font-mono text-xs text-emerald-300">{activeSnippet}</pre>
+                <pre className="overflow-x-auto font-mono text-[11.5px] text-zinc-200">{snippet}</pre>
               </div>
             )}
 
-            {/* Tool catalog */}
-            <div className="mt-4">
-              <h3 className="mb-2 text-xs font-semibold text-slate-300">21 Built-In MCP Tools Available</h3>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {MCP_TOOLS.map((t) => (
-                  <div key={t.name} className="rounded-xl border border-slate-800/80 bg-obsidian/60 px-3 py-2">
-                    <div className="font-mono text-[11px] font-semibold text-indigo-300">{t.name}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">{t.desc}</div>
-                  </div>
-                ))}
-              </div>
+            <div className="mt-4 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {MCP_TOOLS.map(([name, desc]) => (
+                <div key={name} className="rounded border border-line bg-canvas px-2.5 py-2">
+                  <div className="font-mono text-[11px] font-medium text-zinc-100">{name}</div>
+                  <div className="mt-0.5 text-[10.5px] text-zinc-500">{desc}</div>
+                </div>
+              ))}
             </div>
           </div>
 
           {/* API Keys */}
-          <div className="glass-card rounded-2xl p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <Key className="h-4 w-4 text-amber-400" />
-              <h2 className="text-sm font-semibold text-white">MCP Bearer API Keys</h2>
-            </div>
+          <div className="desk-panel rounded-lg p-4">
+            <div className="mb-3 text-xs font-semibold text-zinc-100">MCP API Keys</div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 await api('/api/mcp/keys', {
                   method: 'POST',
-                  body: JSON.stringify({ name: newKeyName || 'New AI Client Key' }),
+                  body: JSON.stringify({ name: newKeyName || 'MCP Client' }),
                 });
                 setNewKeyName('');
-                onToast('Generated new MCP API key');
+                onToast('Created API key');
                 void loadAll();
               }}
               className="mb-3 flex gap-2"
@@ -187,33 +152,30 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
               <input
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
-                placeholder="Key name (e.g. Antigravity Laptop)"
-                className="flex-1 rounded-xl border border-slate-700 bg-obsidian px-3 py-2 text-xs text-white outline-none"
+                placeholder="Key label..."
+                className="desk-input flex-1 rounded-md px-3 py-1.5 text-xs"
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950"
+                className="inline-flex items-center gap-1 rounded-md bg-zinc-100 px-3 text-xs font-semibold text-zinc-950"
               >
-                <Plus className="h-3.5 w-3.5" /> Create Key
+                <Plus className="h-3.5 w-3.5" /> New Key
               </button>
             </form>
-            <div className="space-y-2">
+            <div className="divide-y divide-line rounded-md border border-line bg-canvas">
               {keys.map((k) => (
-                <div
-                  key={k.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-obsidian/70 px-3 py-2"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-white">{k.name}</div>
-                    <div className="font-mono text-[11px] text-slate-400">{k.raw_key}</div>
+                <div key={k.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-zinc-200">{k.name}</div>
+                    <div className="truncate font-mono text-[10.5px] text-zinc-500">{k.raw_key}</div>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex shrink-0 gap-1">
                     <button
                       onClick={async () => {
                         await navigator.clipboard.writeText(k.raw_key);
-                        onToast('Copied API key');
+                        onToast('Copied key');
                       }}
-                      className="rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                      className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-zinc-300"
                     >
                       Copy
                     </button>
@@ -222,7 +184,7 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
                         await api(`/api/mcp/keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
                         void loadAll();
                       }}
-                      className="rounded-lg p-1 text-slate-500 hover:text-rose-400"
+                      className="p-1 text-zinc-500 hover:text-red-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -233,28 +195,24 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
           </div>
         </div>
 
-        {/* Right: Built-In AI Copilot Provider + Live Audit Log */}
+        {/* Right: BYOK AI Copilot & Audit Log */}
         <div className="space-y-5 xl:col-span-5">
-          <div className="glass-card rounded-2xl p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Bot className="h-4 w-4 text-emerald-400" />
-                <h2 className="text-sm font-semibold text-white">Built-In AI Copilot (BYOK)</h2>
-              </div>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  hasKey || provider === 'ollama'
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {hasKey || provider === 'ollama' ? 'Configured' : 'API Key Needed'}
-              </span>
-            </div>
-
-            <form onSubmit={saveAi} className="space-y-3">
+          <div className="desk-panel rounded-lg p-4">
+            <div className="mb-3 text-xs font-semibold text-zinc-100">Built-In AI Copilot Provider (BYOK)</div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await api('/api/ai/config', {
+                  method: 'POST',
+                  body: JSON.stringify({ provider, model, apiKey, baseUrl }),
+                });
+                onToast(`Saved ${provider} / ${model}`);
+                void loadAll();
+              }}
+              className="space-y-3"
+            >
               <div>
-                <label className="mb-1 block text-xs text-slate-300">LLM Provider</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">Provider</label>
                 <select
                   value={provider}
                   onChange={(e) => {
@@ -265,87 +223,67 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
                     else if (p === 'anthropic') setModel('claude-3-7-sonnet-latest');
                     else setModel('llava');
                   }}
-                  className="w-full rounded-xl border border-slate-700 bg-obsidian px-3 py-2 text-sm text-white"
+                  className="desk-input w-full rounded-md px-2.5 py-2 text-xs"
                 >
-                  <option value="gemini">Google Gemini (Recommended • Vision + Free Tier)</option>
-                  <option value="openai">OpenAI (GPT-4o / 4o-mini)</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI</option>
                   <option value="anthropic">Anthropic Claude</option>
-                  <option value="ollama">Local Ollama / OpenAI-Compatible Endpoint</option>
+                  <option value="ollama">Ollama / Custom OpenAI-Compatible</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs text-slate-300">Model Name</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">Model</label>
                 <input
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-obsidian px-3 py-2 font-mono text-xs text-white"
+                  className="desk-input w-full rounded-md px-3 py-1.5 font-mono text-xs"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-slate-300">API Key</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">API Key</label>
                 <input
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={provider === 'ollama' ? '(optional for Ollama)' : 'Paste your API key...'}
-                  className="w-full rounded-xl border border-slate-700 bg-obsidian px-3 py-2 font-mono text-xs text-white"
+                  placeholder="Paste API key..."
+                  className="desk-input w-full rounded-md px-3 py-1.5 font-mono text-xs"
                 />
               </div>
               {(provider === 'ollama' || provider === 'openai') && (
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">Custom Base URL (optional)</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Base URL (optional)</label>
                   <input
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder="http://127.0.0.1:11434/v1"
-                    className="w-full rounded-xl border border-slate-700 bg-obsidian px-3 py-2 font-mono text-xs text-white"
+                    className="desk-input w-full rounded-md px-3 py-1.5 font-mono text-xs"
                   />
                 </div>
               )}
               <button
                 type="submit"
-                className="w-full rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+                className="w-full rounded-md bg-zinc-100 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
               >
-                Save AI Copilot Provider
+                Save AI Settings
               </button>
             </form>
           </div>
 
-          {/* Live MCP & AI Audit Trail */}
-          <div className="glass-card rounded-2xl p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Terminal className="h-4 w-4 text-sky-400" />
-                <h2 className="text-sm font-semibold text-white">Live MCP & Fleet Activity</h2>
-              </div>
-              <button onClick={() => void loadAll()} className="text-[11px] text-indigo-400 hover:underline">
+          <div className="desk-panel rounded-lg p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-100">Audit Log</span>
+              <button onClick={() => void loadAll()} className="text-[11px] text-zinc-400 hover:text-zinc-100">
                 Refresh
               </button>
             </div>
-            <div className="max-h-80 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+            <div className="max-h-72 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas font-mono text-[10.5px]">
               {audit.map((a) => (
-                <div
-                  key={a.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-obsidian/70 px-2.5 py-1.5"
-                >
-                  <div className="truncate">
-                    <span
-                      className={`mr-1.5 rounded px-1.5 py-0.5 text-[9px] uppercase ${
-                        a.source === 'mcp'
-                          ? 'bg-violet-500/20 text-violet-300'
-                          : a.source === 'ai'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {a.source}
-                    </span>
-                    <span className="text-slate-200">{a.action}</span>
-                    {a.phone_id && <span className="ml-1.5 text-slate-500">[{a.phone_id}]</span>}
-                  </div>
-                  <span className="shrink-0 text-[10px] text-slate-500">
-                    {new Date(a.created_at).toLocaleTimeString()}
+                <div key={a.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                  <span className="truncate text-zinc-300">
+                    <span className="mr-1.5 text-zinc-500">[{a.source}]</span>
+                    {a.action}
                   </span>
+                  <span className="shrink-0 text-zinc-600">{new Date(a.created_at).toLocaleTimeString()}</span>
                 </div>
               ))}
             </div>
@@ -355,4 +293,3 @@ export const McpHubPage: React.FC<Props> = ({ onToast }) => {
     </div>
   );
 };
-
