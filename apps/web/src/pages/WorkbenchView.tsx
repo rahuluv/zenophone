@@ -335,6 +335,7 @@ export const WorkbenchView: React.FC<Props> = ({
           )}
 
           <PhoneCanvas
+            key={`${activePhone.id}:${activePhone.status}`}
             phoneId={activePhone.id}
             streamMode={streamMode}
             aiTapPoint={aiTapPoint}
