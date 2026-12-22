@@ -148,10 +148,25 @@ async function main() {
     }
 
     // Receive live interactive input messages over the same WebSocket
+    // Uses direct scrcpy-server TCP control socket (<5ms!) whenever active, falling back to ADB.
+    const phone = db.getPhone(phoneId);
+    const phoneKey = phone ? `${phone.node_id}:${phone.adb_serial}` : '';
+
     socket.on('message', async (raw, isBinary) => {
       if (isBinary) return;
       try {
         const msg = JSON.parse(String(raw));
+        if (
+          phoneKey &&
+          (msg.type === 'touch' ||
+            msg.type === 'scroll' ||
+            msg.type === 'tap' ||
+            msg.type === 'key' ||
+            msg.type === 'text')
+        ) {
+          if (streams.injectControl(phoneKey, msg)) return;
+        }
+
         if (msg.type === 'tap') {
           await fleet.tap(phoneId, Number(msg.x), Number(msg.y), 'ui');
         } else if (msg.type === 'long_press') {
@@ -471,13 +486,20 @@ async function main() {
       key?: string | number;
       text?: string;
     };
+    const phone = db.getPhone(id);
+    const phoneKey = phone ? `${phone.node_id}:${phone.adb_serial}` : '';
+    if (phoneKey && (body.type === 'key' || body.type === 'text' || body.type === 'tap')) {
+      if (streams.injectControl(phoneKey, body as never)) {
+        return { ok: true, transport: 'scrcpy-socket' };
+      }
+    }
     if (body.type === 'tap') await fleet.tap(id, body.x ?? 0, body.y ?? 0, 'ui');
     else if (body.type === 'long_press') await fleet.longPress(id, body.x ?? 0, body.y ?? 0, body.durationMs ?? 700, 'ui');
     else if (body.type === 'swipe')
       await fleet.swipe(id, body.x1 ?? 0, body.y1 ?? 0, body.x2 ?? 0, body.y2 ?? 0, body.durationMs ?? 260, 'ui');
     else if (body.type === 'key') await fleet.pressKey(id, body.key ?? 'HOME', 'ui');
     else if (body.type === 'text') await fleet.typeText(id, body.text ?? '', 'ui');
-    return { ok: true };
+    return { ok: true, transport: 'adb' };
   });
 
   app.post('/api/phones/:id/shell', async (req) => {

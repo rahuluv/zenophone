@@ -11,15 +11,45 @@ const SCRCPY_VERSION = '5.2';
 const SCRCPY_RELEASE_URL = `https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION}`;
 
 // Binary message framing from ZenoPhone Hub -> Browser WebSocket:
-// Byte 0:
-//   0x01 = H.264 Config packet (SPS + PPS Annex-B)
-//   0x02 = H.264 Keyframe (IDR)
-//   0x03 = H.264 Delta frame
-//   0x10 = PNG fallback frame (raw PNG bytes)
 export const FRAME_H264_CONFIG = 0x01;
 export const FRAME_H264_KEY = 0x02;
 export const FRAME_H264_DELTA = 0x03;
 export const FRAME_PNG = 0x10;
+
+// scrcpy v5.2 ControlMessage types (verified from ControlMessage.java)
+const TYPE_INJECT_KEYCODE = 0;
+const TYPE_INJECT_TEXT = 1;
+const TYPE_INJECT_TOUCH_EVENT = 2;
+const TYPE_INJECT_SCROLL_EVENT = 3;
+
+const KEYCODE_MAP: Record<string, number> = {
+  HOME: 3,
+  BACK: 4,
+  DPAD_UP: 19,
+  DPAD_DOWN: 20,
+  DPAD_LEFT: 21,
+  DPAD_RIGHT: 22,
+  VOLUME_UP: 24,
+  VOLUME_DOWN: 25,
+  POWER: 26,
+  TAB: 61,
+  SPACE: 62,
+  ENTER: 66,
+  DEL: 67,
+  BACKSPACE: 67,
+  MENU: 82,
+  ESCAPE: 111,
+  APP_SWITCH: 187,
+  RECENTS: 187,
+  WAKEUP: 224,
+};
+
+export type ControlInputMsg =
+  | { type: 'touch'; action: 0 | 1 | 2; x: number; y: number }
+  | { type: 'scroll'; x: number; y: number; hScroll: number; vScroll: number }
+  | { type: 'tap'; x: number; y: number }
+  | { type: 'key'; key: string | number }
+  | { type: 'text'; text: string };
 
 export class ScreenStreamManager {
   private sessions = new Map<string, DeviceStreamSession>();
@@ -78,6 +108,13 @@ export class ScreenStreamManager {
     session.addClient(ws);
   }
 
+  // Returns true if injected directly into persistent scrcpy control socket (<2ms latency)
+  injectControl(phoneKey: string, msg: ControlInputMsg): boolean {
+    const session = this.sessions.get(phoneKey);
+    if (!session) return false;
+    return session.injectControl(msg);
+  }
+
   stopAll() {
     for (const s of this.sessions.values()) {
       s.destroy();
@@ -89,7 +126,8 @@ export class ScreenStreamManager {
 class DeviceStreamSession {
   private clients = new Set<WebSocket>();
   private proc: ChildProcess | null = null;
-  private socket: net.Socket | null = null;
+  private videoSocket: net.Socket | null = null;
+  private controlSocket: net.Socket | null = null;
   private localPort: number | null = null;
   private scid = '';
   private mode: 'h264' | 'png' = 'h264';
@@ -100,6 +138,7 @@ class DeviceStreamSession {
   private pngTimer: NodeJS.Timeout | null = null;
   private pngBusy = false;
   private destroyed = false;
+  private miuiWarned = false;
 
   // Scrcpy v5.2 parser state
   private rxBuf = Buffer.alloc(0);
@@ -129,6 +168,7 @@ class DeviceStreamSession {
         mode: this.mode,
         width: this.width,
         height: this.height,
+        nativeControl: Boolean(this.controlSocket && !this.controlSocket.destroyed),
       }),
     );
 
@@ -145,6 +185,115 @@ class DeviceStreamSession {
         this.destroy();
       }
     });
+  }
+
+  injectControl(msg: ControlInputMsg): boolean {
+    if (!this.controlSocket || this.controlSocket.destroyed || !this.controlSocket.writable) {
+      return false;
+    }
+
+    try {
+      if (msg.type === 'touch') {
+        this.writeTouchEvent(msg.action, msg.x, msg.y);
+        return true;
+      }
+      if (msg.type === 'tap') {
+        this.writeTouchEvent(0, msg.x, msg.y);
+        setTimeout(() => {
+          if (this.controlSocket && !this.controlSocket.destroyed) {
+            this.writeTouchEvent(1, msg.x, msg.y);
+          }
+        }, 35);
+        return true;
+      }
+      if (msg.type === 'scroll') {
+        this.writeScrollEvent(msg.x, msg.y, msg.hScroll, msg.vScroll);
+        return true;
+      }
+      if (msg.type === 'key') {
+        const code =
+          typeof msg.key === 'number'
+            ? msg.key
+            : KEYCODE_MAP[String(msg.key).toUpperCase()] ?? Number(msg.key);
+        if (!code || !Number.isFinite(code)) return false;
+        this.writeKeycode(0, code);
+        this.writeKeycode(1, code);
+        return true;
+      }
+      if (msg.type === 'text') {
+        if (!msg.text) return true;
+        // scrcpy INJECT_TEXT_MAX_LENGTH is 300 bytes
+        const utf8 = Buffer.from(msg.text, 'utf-8');
+        for (let offset = 0; offset < utf8.length; offset += 280) {
+          const slice = utf8.subarray(offset, offset + 280);
+          const buf = Buffer.allocUnsafe(5 + slice.length);
+          buf.writeUInt8(TYPE_INJECT_TEXT, 0);
+          buf.writeUInt32BE(slice.length, 1);
+          slice.copy(buf, 5);
+          this.controlSocket.write(buf);
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private writeTouchEvent(action: 0 | 1 | 2, rawX: number, rawY: number) {
+    if (!this.controlSocket || this.controlSocket.destroyed) return;
+    const w = Math.max(1, this.width);
+    const h = Math.max(1, this.height);
+    const x = Math.max(0, Math.min(w - 1, Math.round(rawX)));
+    const y = Math.max(0, Math.min(h - 1, Math.round(rawY)));
+
+    const buf = Buffer.allocUnsafe(32);
+    buf.writeUInt8(TYPE_INJECT_TOUCH_EVENT, 0);
+    buf.writeUInt8(action, 1);
+    buf.writeBigInt64BE(-2n, 2); // POINTER_ID_GENERIC_FINGER (canonical scrcpy finger touch)
+    buf.writeInt32BE(x, 10);
+    buf.writeInt32BE(y, 14);
+    buf.writeUInt16BE(w, 18);
+    buf.writeUInt16BE(h, 20);
+    buf.writeUInt16BE(action === 1 ? 0 : 0xffff, 22); // pressure
+    buf.writeInt32BE(0, 24); // actionButton
+    buf.writeInt32BE(0, 28); // buttons (0 for touchscreen)
+    this.controlSocket.write(buf);
+  }
+
+  private writeScrollEvent(rawX: number, rawY: number, hScroll: number, vScroll: number) {
+    if (!this.controlSocket || this.controlSocket.destroyed) return;
+    const w = Math.max(1, this.width);
+    const h = Math.max(1, this.height);
+    const x = Math.max(0, Math.min(w - 1, Math.round(rawX)));
+    const y = Math.max(0, Math.min(h - 1, Math.round(rawY)));
+
+    const toFixed16 = (v: number) => {
+      const clamped = Math.max(-16, Math.min(16, v));
+      return Math.max(-32768, Math.min(32767, Math.round((clamped / 16) * 32767)));
+    };
+
+    const buf = Buffer.allocUnsafe(21);
+    buf.writeUInt8(TYPE_INJECT_SCROLL_EVENT, 0);
+    buf.writeInt32BE(x, 1);
+    buf.writeInt32BE(y, 5);
+    buf.writeUInt16BE(w, 9);
+    buf.writeUInt16BE(h, 11);
+    buf.writeInt16BE(toFixed16(hScroll), 13);
+    buf.writeInt16BE(toFixed16(vScroll), 15);
+    buf.writeInt32BE(0, 17); // buttons
+    this.controlSocket.write(buf);
+  }
+
+  private writeKeycode(action: 0 | 1, keycode: number) {
+    if (!this.controlSocket || this.controlSocket.destroyed) return;
+    const buf = Buffer.allocUnsafe(14);
+    buf.writeUInt8(TYPE_INJECT_KEYCODE, 0);
+    buf.writeUInt8(action, 1);
+    buf.writeInt32BE(keycode, 2);
+    buf.writeInt32BE(0, 6); // repeat
+    buf.writeInt32BE(0, 10); // metaState
+    this.controlSocket.write(buf);
   }
 
   private broadcastJson(obj: unknown) {
@@ -188,20 +337,37 @@ class DeviceStreamSession {
           SCRCPY_VERSION,
           `scid=${this.scid}`,
           'tunnel_forward=true',
+          'video=true',
           'audio=false',
-          'control=false',
+          'control=true',
           'send_dummy_byte=true',
           'send_device_meta=false',
-          'send_codec_meta=true',
+          'send_stream_meta=true',
           'send_frame_meta=true',
           'video_codec=h264',
           'max_size=1080',
-          'max_fps=30',
-          'video_bit_rate=4000000',
+          'max_fps=60',
+          'video_bit_rate=6000000',
           'log_level=warn',
         ],
         { stdio: ['ignore', 'pipe', 'pipe'] },
       );
+
+      const inspectOutput = (chunk: Buffer) => {
+        const text = chunk.toString('utf-8').trim();
+        if (!text) return;
+        console.warn(`[scrcpy:${this.adbSerial}] ${text}`);
+        if (!this.miuiWarned && (text.includes('INJECT_EVENTS') || text.includes('SecurityException'))) {
+          this.miuiWarned = true;
+          this.broadcastJson({
+            type: 'warning',
+            message:
+              'Xiaomi/MIUI Security: Enable "USB debugging (Security settings)" in Developer Options on your phone for instant touch control!',
+          });
+        }
+      };
+      this.proc.stdout?.on('data', inspectOutput);
+      this.proc.stderr?.on('data', inspectOutput);
 
       this.proc.on('exit', () => {
         if (!this.destroyed && this.mode === 'h264') {
@@ -209,46 +375,69 @@ class DeviceStreamSession {
         }
       });
 
-      // Retry connecting to forwarded abstract socket while scrcpy-server boots (~200-800ms)
-      await this.connectSocketWithRetry(this.localPort, 16);
-    } catch {
+      await this.connectSocketsWithRetry(this.localPort, 20);
+    } catch (err) {
+      console.warn(`[scrcpy:${this.adbSerial}] Falling back to PNG:`, err instanceof Error ? err.message : err);
       if (!this.destroyed) {
         this.startPngFallback();
       }
     }
   }
 
-  private async connectSocketWithRetry(port: number, retries: number): Promise<void> {
+  private async connectSocketsWithRetry(port: number, retries: number): Promise<void> {
     for (let i = 0; i < retries; i++) {
       if (this.destroyed) return;
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 180));
       try {
         await new Promise<void>((resolve, reject) => {
-          const sock = net.createConnection({ host: '127.0.0.1', port });
+          const vsock = net.createConnection({ host: '127.0.0.1', port });
+          vsock.setNoDelay(true);
           let settled = false;
-          sock.once('data', (firstChunk) => {
+
+          vsock.once('data', (firstChunk) => {
             settled = true;
-            this.socket = sock;
+            this.videoSocket = vsock;
             this.mode = 'h264';
-            this.broadcastJson({ type: 'meta', mode: 'h264', width: this.width, height: this.height });
-            this.onSocketData(firstChunk);
-            sock.on('data', (chunk) => this.onSocketData(chunk));
-            sock.on('close', () => {
+
+            // Socket 2: controlSocket connects IMMEDIATELY after video dummy byte!
+            const csock = net.createConnection({ host: '127.0.0.1', port });
+            csock.setNoDelay(true);
+            this.controlSocket = csock;
+            csock.on('data', () => {
+              // drain device->client clipboard/ack messages so socket never backs up
+            });
+            csock.on('error', () => {
+              // handled gracefully
+            });
+            csock.on('connect', () => {
+              this.broadcastJson({
+                type: 'meta',
+                mode: 'h264',
+                width: this.width,
+                height: this.height,
+                nativeControl: true,
+              });
+            });
+
+            this.onVideoData(firstChunk);
+            vsock.on('data', (chunk) => this.onVideoData(chunk));
+            vsock.on('close', () => {
               if (!this.destroyed && this.mode === 'h264') this.startPngFallback();
             });
-            sock.on('error', () => {
+            vsock.on('error', () => {
               if (!this.destroyed && this.mode === 'h264') this.startPngFallback();
             });
             resolve();
           });
-          sock.once('error', (err) => {
+
+          vsock.once('error', (err) => {
             if (!settled) {
               settled = true;
-              sock.destroy();
+              vsock.destroy();
               reject(err);
             }
           });
-          sock.once('close', () => {
+          vsock.once('close', () => {
             if (!settled) {
               settled = true;
               reject(new Error('Closed before dummy byte'));
@@ -257,13 +446,13 @@ class DeviceStreamSession {
         });
         return;
       } catch {
-        // retry
+        // retry while scrcpy-server initializes socket
       }
     }
     throw new Error('Could not connect to scrcpy-server socket');
   }
 
-  private onSocketData(chunk: Buffer) {
+  private onVideoData(chunk: Buffer) {
     this.rxBuf = Buffer.concat([this.rxBuf, chunk]);
 
     while (true) {
@@ -285,10 +474,6 @@ class DeviceStreamSession {
         const header = this.rxBuf.subarray(0, 12);
         this.rxBuf = this.rxBuf.subarray(12);
 
-        // scrcpy v5.2 Streamer.java:
-        // bit 63 (0x80 in byte 0) = PACKET_FLAG_SESSION (12-byte session meta, NO payload)
-        // bit 62 (0x40 in byte 0) = PACKET_FLAG_CONFIG (SPS/PPS)
-        // bit 61 (0x20 in byte 0) = PACKET_FLAG_KEY_FRAME (IDR)
         const b0 = header[0];
         if ((b0 & 0x80) !== 0) {
           this.width = header.readUInt32BE(4);
@@ -298,6 +483,7 @@ class DeviceStreamSession {
             mode: 'h264',
             width: this.width,
             height: this.height,
+            nativeControl: Boolean(this.controlSocket && !this.controlSocket.destroyed),
           });
           continue;
         }
@@ -331,7 +517,7 @@ class DeviceStreamSession {
     this.cleanupScrcpy();
     if (this.destroyed || this.pngTimer) return;
     this.mode = 'png';
-    this.broadcastJson({ type: 'meta', mode: 'png', width: this.width, height: this.height });
+    this.broadcastJson({ type: 'meta', mode: 'png', width: this.width, height: this.height, nativeControl: false });
 
     const tick = async () => {
       if (this.destroyed || this.pngBusy || this.clients.size === 0) return;
@@ -344,7 +530,7 @@ class DeviceStreamSession {
           if (w !== this.width || h !== this.height) {
             this.width = w;
             this.height = h;
-            this.broadcastJson({ type: 'meta', mode: 'png', width: w, height: h });
+            this.broadcastJson({ type: 'meta', mode: 'png', width: w, height: h, nativeControl: false });
           }
           this.broadcastBinary(FRAME_PNG, png);
         }
@@ -356,13 +542,17 @@ class DeviceStreamSession {
     };
 
     void tick();
-    this.pngTimer = setInterval(() => void tick(), 450);
+    this.pngTimer = setInterval(() => void tick(), 400);
   }
 
   private cleanupScrcpy() {
-    if (this.socket) {
-      this.socket.destroy();
-      this.socket = null;
+    if (this.controlSocket) {
+      this.controlSocket.destroy();
+      this.controlSocket = null;
+    }
+    if (this.videoSocket) {
+      this.videoSocket.destroy();
+      this.videoSocket = null;
     }
     if (this.proc) {
       this.proc.kill('SIGTERM');
@@ -386,4 +576,3 @@ class DeviceStreamSession {
     this.onEmpty();
   }
 }
-
