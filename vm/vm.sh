@@ -57,7 +57,9 @@ compute_vm_resources() {
   if [[ "${VM_CPUS:-auto}" == "auto" ]]; then
     if (( host_cpus >= 4 )); then
       RESOLVED_CPUS=$(( host_cpus - 1 ))
-      (( RESOLVED_CPUS > 6 )) && RESOLVED_CPUS=6
+      if (( RESOLVED_CPUS > 6 )); then
+        RESOLVED_CPUS=6
+      fi
     else
       RESOLVED_CPUS=2
     fi

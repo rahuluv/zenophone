@@ -101,7 +101,9 @@ cmd_up() {
   fi
 
   local create_args=(--profile "$profile")
-  [[ -n "$custom_image" ]] && create_args+=(--image "$custom_image")
+  if [[ -n "$custom_image" ]]; then
+    create_args+=(--image "$custom_image")
+  fi
 
   for id in $(seq 1 "$count"); do
     "$ROOT_DIR/scripts/phone.sh" create "$id" "${create_args[@]}"

@@ -41,7 +41,9 @@ done
 TARGET="127.0.0.1:${ADB_PORT}"
 WEBRTC_PORT="${WEBRTC_PORT:-8443}"
 PROTO="ws"
-[[ "${WEBRTC_USE_TLS:-false}" == "true" ]] && PROTO="wss"
+if [[ "${WEBRTC_USE_TLS:-false}" == "true" ]]; then
+  PROTO="wss"
+fi
 
 # Inside QEMU user-mode VM, 10.0.2.2 reaches the Codespace host where ScrcpyOverWebRTC listens
 VM_SIGNALING_URL="${PROTO}://10.0.2.2:${WEBRTC_PORT}"
