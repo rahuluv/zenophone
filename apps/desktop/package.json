@@ -4,8 +4,8 @@
   "private": true,
   "main": "main.cjs",
   "scripts": {
-    "start": "electron .",
-    "dev": "ZENOPHONE_DEV=1 electron ."
+    "start": "node launch.cjs",
+    "dev": "ZENOPHONE_DEV=1 node launch.cjs"
   },
   "dependencies": {},
   "devDependencies": {
