@@ -113,6 +113,8 @@ IFS="_" BASE_MOD_TAG="redroid/redroid:${TAG_PARTS[*]}"
 unset IFS
 
 echo "[3/4] Running redroid.py ${BUILD_FLAGS[*]}..."
+export XDG_CACHE_HOME="$WORK_DIR/cache"
+mkdir -p "$XDG_CACHE_HOME"
 (
   cd "$SCRIPT_DIR"
   "$WORK_DIR/.venv/bin/python3" redroid.py "${BUILD_FLAGS[@]}"
@@ -126,6 +128,7 @@ if ! docker image inspect "$BASE_MOD_TAG" >/dev/null 2>&1; then
 fi
 
 echo "[4/4] Applying ZenoPhone overlay -> ${OUTPUT_TAG}..."
+chmod 0644 "$ROOT_DIR/builder/overlay/system/etc/init/zenophone.rc"
 docker build \
   --build-arg "BASE_IMAGE=${BASE_MOD_TAG}" \
   --build-arg "ZENOPHONE_VARIANT=${VARIANT}" \

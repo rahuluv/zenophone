@@ -9,6 +9,4 @@ LABEL org.opencontainers.image.title="ZenoPhone Full-Modified Redroid 12" \
 
 COPY overlay/ /
 
-RUN chmod 0644 /system/etc/init/zenophone.rc
-
 ENTRYPOINT ["/init", "androidboot.hardware=redroid", "ro.setupwizard.mode=DISABLED"]
