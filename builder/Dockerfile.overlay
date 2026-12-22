@@ -1,0 +1,14 @@
+ARG BASE_IMAGE=redroid/redroid:12.0.0_mindthegapps_ndk_magisk_widevine
+FROM ${BASE_IMAGE}
+
+ARG ZENOPHONE_VARIANT=full
+LABEL org.opencontainers.image.title="ZenoPhone Full-Modified Redroid 12" \
+      org.opencontainers.image.description="Android 12 Redroid with GApps/MicroG, Magisk Root, libndk ARM translation, Widevine L3, and device spoofing support" \
+      org.opencontainers.image.source="https://github.com/rahuluv/zenophone" \
+      zenophone.variant="${ZENOPHONE_VARIANT}"
+
+COPY overlay/ /
+
+RUN chmod 0644 /system/etc/init/zenophone.rc
+
+ENTRYPOINT ["/init", "androidboot.hardware=redroid", "ro.setupwizard.mode=DISABLED"]

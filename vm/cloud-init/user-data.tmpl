@@ -1,0 +1,83 @@
+#cloud-config
+hostname: zenophone-vm
+manage_etc_hosts: true
+
+users:
+  - name: zeno
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_PUBKEY__
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - docker.io
+  - ca-certificates
+  - curl
+  - git
+  - lzip
+  - unzip
+  - jq
+  - python3
+  - python3-venv
+  - python3-pip
+  - android-tools-adb
+
+write_files:
+  - path: /etc/modules-load.d/redroid.conf
+    content: |
+      binder_linux
+  - path: /etc/modprobe.d/redroid.conf
+    content: |
+      options binder_linux devices="binder,hwbinder,vndbinder"
+  - path: /usr/local/bin/zeno-init-binder.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      KVER="$(uname -r)"
+      echo "[zeno-vm] Running kernel: ${KVER}"
+
+      if ! modinfo binder_linux >/dev/null 2>&1; then
+        echo "[zeno-vm] Installing linux-modules-extra-${KVER}..."
+        apt-get update -y
+        if ! apt-get install -y "linux-modules-extra-${KVER}"; then
+          echo "[zeno-vm] Extra package for ${KVER} unavailable; installing linux-image-generic + linux-modules-extra-generic..."
+          apt-get install -y linux-image-generic linux-modules-extra-generic
+          touch /var/lib/zeno-need-reboot
+          exit 0
+        fi
+      fi
+
+      modprobe binder_linux devices="binder,hwbinder,vndbinder"
+      modprobe ashmem_linux 2>/dev/null || true
+
+      # Fallback: mount binderfs if legacy /dev/binder nodes were not auto-created
+      if [[ ! -e /dev/binder ]]; then
+        mkdir -p /dev/binderfs
+        mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs || true
+        chmod 0666 /dev/binderfs/* 2>/dev/null || true
+      else
+        chmod 0666 /dev/binder /dev/hwbinder /dev/vndbinder 2>/dev/null || true
+      fi
+
+      ls -la /dev/binder* /dev/hwbinder /dev/vndbinder 2>/dev/null || true
+      echo "[zeno-vm] Binder ready!"
+
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker zeno || true
+  - /usr/local/bin/zeno-init-binder.sh
+  - |
+    if [ ! -f /var/lib/zeno-need-reboot ]; then
+      touch /var/lib/zenophone-ready
+    fi
+
+power_state:
+  mode: reboot
+  message: "Rebooting into generic kernel with binder_linux support"
+  condition: test -f /var/lib/zeno-need-reboot

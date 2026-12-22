@@ -1,0 +1,15 @@
+# Runtime state, VM disk images, SSH keys, logs, and local build artifacts
+.zenophone/
+.env
+*.img
+*.qcow2
+*.iso
+*.log
+*.pid
+builder/work/
+builder/downloads/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+Thumbs.db

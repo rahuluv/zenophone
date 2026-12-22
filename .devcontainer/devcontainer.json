@@ -1,0 +1,47 @@
+{
+  "name": "ZenoPhone (Full Modified Redroid 12)",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb",
+    "storage": "32gb"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "version": "latest",
+      "moby": false
+    }
+  },
+  "forwardPorts": [
+    8000,
+    8443,
+    5555
+  ],
+  "portsAttributes": {
+    "8000": {
+      "label": "ZenoPhone Web UI (ws-scrcpy)",
+      "onAutoForward": "notify",
+      "protocol": "http"
+    },
+    "8443": {
+      "label": "ScrcpyOverWebRTC Dashboard",
+      "onAutoForward": "notify",
+      "protocol": "http"
+    },
+    "5555": {
+      "label": "Redroid Phone 1 (ADB)",
+      "onAutoForward": "silent"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}

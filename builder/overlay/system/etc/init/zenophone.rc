@@ -1,0 +1,5 @@
+# ZenoPhone Android init overrides for smooth cloud-phone operation
+on property:sys.boot_completed=1
+    # Keep screen awake and prevent idle lockouts in cloud phone mode
+    setprop persist.sys.zenophone.ready 1
+    setprop debug.hwui.renderer skiagl

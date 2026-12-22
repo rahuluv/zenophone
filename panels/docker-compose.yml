@@ -1,0 +1,26 @@
+services:
+  ws-scrcpy:
+    image: ${WS_SCRCPY_IMAGE:-scavin/ws-scrcpy:latest}
+    container_name: zenophone-ws-scrcpy
+    restart: unless-stopped
+    ports:
+      - "${WS_SCRCPY_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  scrcpy-over-webrtc:
+    image: ${WEBRTC_IMAGE:-buutuu/scrcpy-over-webrtc:latest}
+    container_name: zenophone-webrtc
+    restart: unless-stopped
+    ports:
+      - "${WEBRTC_PORT:-8443}:${WEBRTC_PORT:-8443}"
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+    volumes:
+      - ../.zenophone/webrtc-data:/app/data
+    environment:
+      - SIGNALING_PORT=${WEBRTC_PORT:-8443}
+      - USE_TLS=${WEBRTC_USE_TLS:-false}
+      - PUBLIC_IP=${WEBRTC_PUBLIC_IP:-127.0.0.1}
+      - TURN_USER=${WEBRTC_TURN_USER:-zenophone}
+      - TURN_PASSWORD=${WEBRTC_TURN_PASSWORD:-zenophone_change_me}
