@@ -142,7 +142,18 @@ rm -rf "$SCRIPT_DIR/mindthegapps" "$SCRIPT_DIR/ndk" "$SCRIPT_DIR/magisk" "$SCRIP
 
 if [[ "$PUSH_IMAGE" == "true" ]]; then
   echo "[Push] Pushing ${OUTPUT_TAG}..."
-  docker push "$OUTPUT_TAG"
+  for attempt in 1 2 3; do
+    if docker push "$OUTPUT_TAG"; then
+      break
+    fi
+    if [[ "$attempt" == "3" ]]; then
+      echo "ERROR: Failed to push ${OUTPUT_TAG} after 3 attempts."
+      echo "Check GitHub Repo Settings -> Actions -> General -> Workflow permissions -> Read and write permissions."
+      exit 1
+    fi
+    echo "[Push] Attempt ${attempt} failed, retrying in 5s..."
+    sleep 5
+  done
 fi
 
 echo "============================================================"
