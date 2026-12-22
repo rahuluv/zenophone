@@ -17,6 +17,20 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-ui': [
+            'framer-motion',
+            '@radix-ui/react-dialog',
+            '@radix-ui/react-tabs',
+            '@radix-ui/react-tooltip',
+            'cmdk',
+            'sonner',
+          ],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
   },
 });
-

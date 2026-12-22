@@ -29,14 +29,22 @@ import {
   listAdbDevices,
 } from '../adb/adb.js';
 import type { ZenoDatabase } from '../db/database.js';
-import type { ScreenStreamManager } from '../stream/scrcpy-stream.js';
+import type { LinkedRemoteHub } from '../github/codespaces.js';
+import { FRAME_PNG, type ScreenStreamManager } from '../stream/scrcpy-stream.js';
 import type { NodeRecord, PhoneRecord, SnapshotRecord, UiElement } from '../types.js';
 import type { RemoteAgentHub } from './agent-hub.js';
 
 const execFileAsync = promisify(execFile);
 
+interface RemotePhoneMeta {
+  remoteHubUrl?: string;
+  remotePhoneId?: string;
+  remoteApiKey?: string;
+}
+
 export class FleetManager {
   private rrCursor = 0;
+  private eventListeners = new Set<(ev: { type: string; payload?: unknown }) => void>();
 
   constructor(
     public readonly rootDir: string,
@@ -44,6 +52,66 @@ export class FleetManager {
     public readonly agentHub: RemoteAgentHub,
     public readonly streams: ScreenStreamManager,
   ) {}
+
+  onEvent(cb: (ev: { type: string; payload?: unknown }) => void): () => void {
+    this.eventListeners.add(cb);
+    return () => this.eventListeners.delete(cb);
+  }
+
+  emitEvent(type: string, payload?: unknown) {
+    for (const cb of this.eventListeners) {
+      try {
+        cb({ type, payload });
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  // Uses Electron's authenticated loopback proxy when available so private GitHub Codespaces work!
+  private async hubFetch(
+    targetUrl: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string | Buffer },
+  ): Promise<Response> {
+    const proxy = process.env.ZENOPHONE_ELECTRON_PROXY;
+    if (proxy) {
+      const proxied = `${proxy.replace(/\/$/, '')}/proxy?url=${encodeURIComponent(targetUrl)}`;
+      return fetch(proxied, init as RequestInit);
+    }
+    return fetch(targetUrl, init as RequestInit);
+  }
+
+  private getRemoteMeta(phone: PhoneRecord): RemotePhoneMeta | null {
+    if (!phone.meta_json) return null;
+    try {
+      const m = JSON.parse(phone.meta_json) as RemotePhoneMeta;
+      if (m.remoteHubUrl && m.remotePhoneId) return m;
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  private async remoteHubCall<T = unknown>(
+    meta: RemotePhoneMeta,
+    apiPath: string,
+    method: 'GET' | 'POST' | 'DELETE' = 'GET',
+    body?: unknown,
+  ): Promise<T> {
+    const url = `${meta.remoteHubUrl!.replace(/\/$/, '')}${apiPath}`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (meta.remoteApiKey) headers.Authorization = `Bearer ${meta.remoteApiKey}`;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await this.hubFetch(url, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) {
+      throw new Error(`Remote Hub ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    }
+    return res.json() as Promise<T>;
+  }
 
   async refreshLocalTelemetry(): Promise<void> {
     const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
@@ -61,8 +129,9 @@ export class FleetManager {
       diskFreeGb = 0;
     }
 
-    const hasBinder = fs.existsSync('/dev/binder') || fs.existsSync('/dev/binderfs');
-    const hasKvm = fs.existsSync('/dev/kvm');
+    const isWinOrMac = process.platform === 'win32' || process.platform === 'darwin';
+    const hasBinder = !isWinOrMac && (fs.existsSync('/dev/binder') || fs.existsSync('/dev/binderfs'));
+    const hasKvm = !isWinOrMac && fs.existsSync('/dev/kvm');
 
     this.db.updateNodeTelemetry('local', {
       status: 'online',
@@ -71,19 +140,93 @@ export class FleetManager {
       ram_used_mb: usedMemMb,
       ram_total_mb: totalMemMb,
       disk_free_gb: diskFreeGb,
-      binder_mode: hasBinder ? 'native' : hasKvm ? 'kvm-vm' : 'adb-only',
+      binder_mode: isWinOrMac ? 'real-bridge' : hasBinder ? 'native' : hasKvm ? 'kvm-vm' : 'adb-only',
       has_kvm: hasKvm ? 1 : 0,
     });
 
     await this.syncLocalDevices();
   }
 
+  // Federate phones from linked remote ZenoPhone Hubs (e.g. GitHub Codespace :3000 or Oracle Cloud :3000)
+  async syncRemoteHubs(hubs: LinkedRemoteHub[]): Promise<number> {
+    let imported = 0;
+    for (const hub of hubs) {
+      const nodeId = `remote-${hub.id}`;
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (hub.apiKey) headers.Authorization = `Bearer ${hub.apiKey}`;
+        const res = await this.hubFetch(`${hub.studioUrl.replace(/\/$/, '')}/api/overview`, { headers });
+        if (!res.ok) continue;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) continue;
+        const data = (await res.json()) as { phones?: PhoneRecord[]; nodes?: NodeRecord[] };
+
+        const existingNode = this.db.getNode(nodeId);
+        if (!existingNode) {
+          this.db.createNode({
+            id: nodeId,
+            name: `${hub.name} (${hub.kind === 'codespace' ? 'Codespace' : 'Remote Hub'})`,
+            kind: hub.kind === 'codespace' ? 'codespace-kvm' : hub.kind === 'oracle' ? 'oracle-arm64' : 'docker-native',
+            arch: data.nodes?.[0]?.arch || 'x86_64',
+            max_phones: data.nodes?.[0]?.max_phones || 4,
+            priority: 80,
+          });
+        }
+        this.db.updateNodeTelemetry(nodeId, {
+          status: 'online',
+          cpu_percent: data.nodes?.[0]?.cpu_percent ?? 0,
+          ram_used_mb: data.nodes?.[0]?.ram_used_mb ?? 0,
+          ram_total_mb: data.nodes?.[0]?.ram_total_mb ?? 16384,
+          disk_free_gb: data.nodes?.[0]?.disk_free_gb ?? 20,
+          binder_mode: 'remote-hub',
+          public_hint: hub.studioUrl,
+        });
+
+        for (const rp of data.phones || []) {
+          const fedId = `${hub.id}-${rp.id}`;
+          this.db.upsertPhone({
+            id: fedId,
+            name: `${rp.name} · ${hub.name}`,
+            node_id: nodeId,
+            kind: rp.kind,
+            adb_serial: rp.adb_serial,
+            adb_port: rp.adb_port,
+            container_name: rp.container_name,
+            profile: rp.profile,
+            image: rp.image,
+            width: rp.width,
+            height: rp.height,
+            dpi: rp.dpi,
+            fps: rp.fps,
+            status: rp.status,
+            serial_no: rp.serial_no,
+            proxy_url: rp.proxy_url,
+            gps_lat: rp.gps_lat,
+            gps_lng: rp.gps_lng,
+            group_tag: rp.group_tag,
+            meta_json: JSON.stringify({
+              remoteHubUrl: hub.studioUrl,
+              remotePhoneId: rp.id,
+              remoteApiKey: hub.apiKey,
+            }),
+          });
+          imported++;
+        }
+      } catch {
+        if (this.db.getNode(nodeId)) {
+          this.db.updateNodeTelemetry(nodeId, { status: 'offline' });
+        }
+      }
+    }
+    if (imported > 0) this.emitEvent('fleet.updated');
+    return imported;
+  }
+
   async syncLocalDevices(): Promise<void> {
-    // 1. Probe standard local Redroid ports 5555..5558 and all USB/Wi-Fi ADB devices
     const discovered = await listAdbDevices();
     const activeMap = new Map(discovered.map((d) => [d.serial, d]));
+    let changed = false;
 
-    // Ensure known local phones reflect live ADB state
     const existingPhones = this.db.listPhones().filter((p) => p.node_id === 'local');
     for (const phone of existingPhones) {
       const found = activeMap.get(phone.adb_serial);
@@ -91,34 +234,37 @@ export class FleetManager {
         const nextStatus = found.state === 'device' ? 'running' : 'offline';
         if (phone.status !== nextStatus && phone.status !== 'booting' && phone.status !== 'rotating') {
           this.db.updatePhoneFields(phone.id, { status: nextStatus });
+          changed = true;
         }
       } else if (phone.kind === 'redroid' && phone.adb_port >= 5555 && phone.adb_port <= 5558) {
-        // Attempt quick reconnect for local Redroid ports
         try {
           const out = await adbConnect(`127.0.0.1:${phone.adb_port}`);
           if (out.includes('connected')) {
             this.db.updatePhoneFields(phone.id, { status: 'running' });
+            changed = true;
           } else if (phone.status === 'running') {
             this.db.updatePhoneFields(phone.id, { status: 'stopped' });
+            changed = true;
           }
         } catch {
           if (phone.status === 'running') {
             this.db.updatePhoneFields(phone.id, { status: 'stopped' });
+            changed = true;
           }
         }
       } else if (phone.status === 'running') {
         this.db.updatePhoneFields(phone.id, { status: 'offline' });
+        changed = true;
       }
     }
 
-    // Auto-import any newly discovered local ADB devices (Redroid on 5555-5558 or USB/Wi-Fi Real Phones!)
     for (const dev of discovered) {
       if (dev.state !== 'device') continue;
       const already = this.db.getPhoneBySerial('local', dev.serial);
       if (already) continue;
 
       const localRedroidMatch = /^127\.0\.0\.1:(555[5-8])$/.exec(dev.serial);
-      if (localRedroidMatch) {
+      if (localRedroidMatch && process.platform === 'linux') {
         const port = Number(localRedroidMatch[1]);
         const slot = port - 5554;
         const props = await adbDeviceProps(dev.serial).catch(() => ({} as Record<string, string>));
@@ -144,6 +290,7 @@ export class FleetManager {
           group_tag: null,
           meta_json: JSON.stringify(props),
         });
+        changed = true;
       } else {
         const props = await adbDeviceProps(dev.serial).catch(() => ({} as Record<string, string>));
         const kind = dev.isTcp ? 'real-wifi' : 'real-usb';
@@ -174,17 +321,25 @@ export class FleetManager {
           group_tag: 'real-devices',
           meta_json: JSON.stringify(props),
         });
+        changed = true;
       }
     }
+
+    if (changed) this.emitEvent('fleet.updated');
   }
 
-  // --- Smart Node Rotation & Placement Scheduler ---
+  // --- Smart Node Placement & Rotation Scheduler ---
   selectBestNode(strategy: 'auto' | 'round-robin' = 'auto', excludeNodeId?: string): NodeRecord {
     const phones = this.db.listPhones();
     const candidates = this.db
       .listNodes()
       .filter((n) => n.status === 'online' && n.kind !== 'real-bridge' && n.id !== excludeNodeId)
-      .filter((n) => n.id === 'local' || this.agentHub.isConnected(n.id))
+      .filter((n) => {
+        if (n.id === 'local') {
+          return process.platform === 'linux' && (n.binder_mode === 'native' || n.binder_mode === 'kvm-vm');
+        }
+        return n.binder_mode === 'remote-hub' || this.agentHub.isConnected(n.id);
+      })
       .map((node) => {
         const activeCount = phones.filter(
           (p) => p.node_id === node.id && p.kind === 'redroid' && p.status !== 'stopped',
@@ -198,12 +353,14 @@ export class FleetManager {
         const score = capRatio * 45 + ramFreeRatio * 30 + cpuFreeRatio * 15 + (node.priority / 100) * 10;
         return { node, activeCount, score };
       })
-      .filter((c) => c.activeCount < c.node.max_phones || candidatesFallback(c.node));
+      .filter((c) => c.activeCount < c.node.max_phones);
 
     if (candidates.length === 0) {
-      const local = this.db.getNode('local');
-      if (local) return local;
-      throw new Error('No online compute nodes available for Redroid placement.');
+      throw new Error(
+        process.platform === 'win32'
+          ? 'No Linux Cloud Server (GitHub Codespace, Oracle Cloud ARM64, or Ubuntu Docker) is connected yet. Connect a GitHub Codespace or add an Oracle/VPS node in "Servers & Rotation" to launch virtual Redroid phones (or use "Real Phone" for USB/Wi-Fi Android devices on Windows).'
+          : 'No online compute nodes with free capacity available for Redroid placement.',
+      );
     }
 
     if (strategy === 'round-robin') {
@@ -219,7 +376,7 @@ export class FleetManager {
   // --- Phone Lifecycle ---
   async createRedroidPhone(input: {
     name?: string;
-    nodeId?: string; // 'auto' | 'round-robin' | specific nodeId
+    nodeId?: string;
     profile?: string;
     image?: string;
     width?: number;
@@ -228,6 +385,7 @@ export class FleetManager {
     fps?: number;
     groupTag?: string;
     source?: 'ui' | 'mcp' | 'ai';
+    snapshotPath?: string;
   }): Promise<PhoneRecord> {
     const targetNode =
       !input.nodeId || input.nodeId === 'auto' || input.nodeId === 'round-robin'
@@ -235,6 +393,40 @@ export class FleetManager {
         : this.db.getNode(input.nodeId);
 
     if (!targetNode) throw new Error(`Target node '${input.nodeId}' not found.`);
+    if (targetNode.kind === 'real-bridge') {
+      throw new Error(
+        `Node '${targetNode.name}' is a Desktop Real-Device Bridge (Windows/macOS). Virtual Redroid requires a Linux node (GitHub Codespace, Oracle Cloud ARM64, or Ubuntu Docker).`,
+      );
+    }
+
+    // If targetNode is a federated Remote Hub (e.g. GitHub Codespace :3000), delegate directly!
+    if (targetNode.binder_mode === 'remote-hub' && targetNode.public_hint) {
+      const created = await this.remoteHubCall<PhoneRecord>(
+        { remoteHubUrl: targetNode.public_hint, remotePhoneId: '' },
+        '/api/phones',
+        'POST',
+        {
+          name: input.name,
+          profile: input.profile,
+          width: input.width,
+          height: input.height,
+          dpi: input.dpi,
+          fps: input.fps,
+        },
+      );
+      const fedId = `${targetNode.id.replace(/^remote-/, '')}-${created.id}`;
+      const saved = this.db.upsertPhone({
+        ...created,
+        id: fedId,
+        node_id: targetNode.id,
+        meta_json: JSON.stringify({
+          remoteHubUrl: targetNode.public_hint,
+          remotePhoneId: created.id,
+        }),
+      });
+      this.emitEvent('fleet.updated');
+      return saved;
+    }
 
     const profile = input.profile || 'pixel7pro';
     const width = input.width || 720;
@@ -242,7 +434,6 @@ export class FleetManager {
     const dpi = input.dpi || 320;
     const fps = input.fps || 30;
 
-    // Pick next available slot (1..4 on local KVM VM; dynamic on remote nodes)
     const nodePhones = this.db.listPhones().filter((p) => p.node_id === targetNode.id && p.kind === 'redroid');
     const usedPorts = new Set(nodePhones.map((p) => p.adb_port));
     let slot = 1;
@@ -255,7 +446,6 @@ export class FleetManager {
         : `phone-${targetNode.id.slice(-4)}-${slot}-${crypto.randomBytes(2).toString('hex')}`;
     const containerName = targetNode.id === 'local' ? `zenophone-${slot}` : `zenophone-${phoneId}`;
 
-    // Arch-aware default image selection (x86_64 vs Oracle Cloud ARM64)
     const variant = process.env.REDROID_VARIANT || 'full';
     const repo = process.env.REDROID_IMAGE_REPO || 'ghcr.io/rahuluv/zenophone';
     const defaultImage =
@@ -286,16 +476,22 @@ export class FleetManager {
       group_tag: input.groupTag ?? null,
       meta_json: null,
     });
+    this.emitEvent('fleet.updated');
 
     this.db.logAudit({
       source: input.source ?? 'ui',
       action: 'phone.create',
       phone_id: phone.id,
       node_id: targetNode.id,
-      detail: { profile, image, adbPort },
+      detail: { profile, image, adbPort, hasSnapshot: Boolean(input.snapshotPath) },
     });
 
     try {
+      // Optional: pre-restore /data snapshot into target Docker volume before booting container!
+      if (input.snapshotPath && fs.existsSync(input.snapshotPath)) {
+        await this.importSnapshotToNode(targetNode.id, containerName, slot, input.snapshotPath);
+      }
+
       if (targetNode.id === 'local') {
         const script = path.join(this.rootDir, 'scripts', 'phone.sh');
         await execFileAsync(
@@ -349,9 +545,11 @@ export class FleetManager {
           meta_json: res.props ? JSON.stringify(res.props) : null,
         });
       }
+      this.emitEvent('fleet.updated');
       return this.db.getPhone(phone.id)!;
     } catch (err) {
       this.db.updatePhoneFields(phone.id, { status: 'error' });
+      this.emitEvent('fleet.updated');
       this.db.logAudit({
         source: input.source ?? 'ui',
         action: 'phone.create',
@@ -364,12 +562,53 @@ export class FleetManager {
     }
   }
 
+  private async importSnapshotToNode(
+    nodeId: string,
+    containerName: string,
+    localSlot: number,
+    snapshotPath: string,
+  ): Promise<void> {
+    if (nodeId === 'local') {
+      const vol = `zenophone-data-${localSlot}`;
+      const hasBinder = fs.existsSync('/dev/binder') || fs.existsSync('/dev/binderfs');
+      if (hasBinder) {
+        await execFileAsync('docker', ['volume', 'create', vol], { timeout: 15000 });
+        await execFileAsync(
+          'docker',
+          ['run', '--rm', '-v', `${vol}:/data`, '-v', `${snapshotPath}:/snap.tar.gz:ro`, 'alpine', 'sh', '-c', 'rm -rf /data/* && tar xzf /snap.tar.gz -C /data'],
+          { timeout: 300000 },
+        );
+      } else {
+        const vmScript = path.join(this.rootDir, 'vm', 'vm.sh');
+        const remoteTmp = `/tmp/zeno-snap-${Date.now()}.tar.gz`;
+        await execFileAsync('bash', [vmScript, 'copy', snapshotPath, remoteTmp], { timeout: 180000 });
+        await execFileAsync(
+          'bash',
+          [
+            vmScript,
+            'exec',
+            `docker volume create ${vol} && docker run --rm -v ${vol}:/data -v ${remoteTmp}:/snap.tar.gz:ro alpine sh -c "rm -rf /data/* && tar xzf /snap.tar.gz -C /data" && rm -f ${remoteTmp}`,
+          ],
+          { timeout: 300000 },
+        );
+      }
+    } else {
+      const tarBase64 = fs.readFileSync(snapshotPath).toString('base64');
+      await this.agentHub.call(
+        nodeId,
+        'phone.snapshot.import',
+        { containerName, tarBase64 },
+        300000,
+      );
+    }
+  }
+
   async addRealPhone(input: {
     name?: string;
     nodeId?: string;
-    connectAddress: string; // e.g. 192.168.1.50:5555 or 192.168.1.50:41235
-    pairAddress?: string; // optional Android 11+ wireless debugging pairing ip:port
-    pairCode?: string; // optional 6-digit pairing code
+    connectAddress: string;
+    pairAddress?: string;
+    pairCode?: string;
     groupTag?: string;
     source?: 'ui' | 'mcp' | 'ai';
   }): Promise<PhoneRecord> {
@@ -434,6 +673,7 @@ export class FleetManager {
       node_id: nodeId,
       detail: { address: input.connectAddress },
     });
+    this.emitEvent('fleet.updated');
     return phone;
   }
 
@@ -442,10 +682,22 @@ export class FleetManager {
     action: 'start' | 'stop' | 'restart' | 'delete' | 'wipe',
     source: 'ui' | 'mcp' | 'ai' = 'ui',
   ): Promise<{ ok: boolean; message: string }> {
-    const phone = this.db.getPhone(phoneId);
-    if (!phone) throw new Error(`Phone '${phoneId}' not found.`);
-
+    const phone = this.requirePhone(phoneId);
     this.db.logAudit({ source, action: `phone.${action}`, phone_id: phoneId, node_id: phone.node_id });
+
+    const remoteMeta = this.getRemoteMeta(phone);
+    if (remoteMeta) {
+      const res = await this.remoteHubCall<{ ok: boolean; message: string }>(
+        remoteMeta,
+        `/api/phones/${encodeURIComponent(remoteMeta.remotePhoneId!)}/control`,
+        'POST',
+        { action },
+      );
+      if (action === 'delete' || action === 'wipe') this.db.deletePhone(phoneId);
+      else this.db.updatePhoneFields(phoneId, { status: action === 'stop' ? 'stopped' : 'running' });
+      this.emitEvent('fleet.updated');
+      return res;
+    }
 
     if (phone.kind !== 'redroid') {
       if (action === 'delete' || action === 'stop') {
@@ -458,9 +710,11 @@ export class FleetManager {
         }
         if (action === 'delete') {
           this.db.deletePhone(phoneId);
+          this.emitEvent('fleet.updated');
           return { ok: true, message: `Disconnected and removed real device ${phone.name}` };
         }
         this.db.updatePhoneFields(phoneId, { status: 'offline' });
+        this.emitEvent('fleet.updated');
         return { ok: true, message: `Disconnected real device ${phone.name}` };
       }
       if (action === 'start' || action === 'restart') {
@@ -468,6 +722,7 @@ export class FleetManager {
           await adbConnect(phone.adb_serial);
         }
         this.db.updatePhoneFields(phoneId, { status: 'running' });
+        this.emitEvent('fleet.updated');
         return { ok: true, message: `Reconnected real device ${phone.name}` };
       }
       throw new Error(`Action '${action}' is only supported for virtual Redroid phones.`);
@@ -481,10 +736,12 @@ export class FleetManager {
         if (action === 'wipe') args.push('--wipe');
         await execFileAsync('bash', args, { cwd: this.rootDir, timeout: 60000 });
         this.db.deletePhone(phoneId);
+        this.emitEvent('fleet.updated');
         return { ok: true, message: `Phone ${phone.name} ${action === 'wipe' ? 'wiped' : 'removed'}` };
       }
       await execFileAsync('bash', [script, action, slot], { cwd: this.rootDir, timeout: 240000 });
       this.db.updatePhoneFields(phoneId, { status: action === 'stop' ? 'stopped' : 'running' });
+      this.emitEvent('fleet.updated');
       return { ok: true, message: `Phone ${phone.name} ${action}ed` };
     }
 
@@ -498,15 +755,24 @@ export class FleetManager {
     } else {
       this.db.updatePhoneFields(phoneId, { status: action === 'stop' ? 'stopped' : 'running' });
     }
+    this.emitEvent('fleet.updated');
     return { ok: true, message: `Remote phone ${phone.name} ${action}ed on ${phone.node_id}` };
   }
 
-  // --- Snapshots & Cross-Server Rotation ---
+  // --- Snapshots & Cross-Server Rotation (with real /data restore!) ---
   async createSnapshot(phoneId: string, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<SnapshotRecord> {
-    const phone = this.db.getPhone(phoneId);
-    if (!phone) throw new Error(`Phone '${phoneId}' not found.`);
+    const phone = this.requirePhone(phoneId);
     if (phone.kind !== 'redroid') {
       throw new Error('Snapshots are supported for virtual Redroid phones.');
+    }
+
+    const remoteMeta = this.getRemoteMeta(phone);
+    if (remoteMeta) {
+      return this.remoteHubCall<SnapshotRecord>(
+        remoteMeta,
+        `/api/phones/${encodeURIComponent(remoteMeta.remotePhoneId!)}/snapshot`,
+        'POST',
+      );
     }
 
     const snapId = `snap-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
@@ -562,6 +828,7 @@ export class FleetManager {
       node_id: phone.node_id,
       detail: { snapId, sizeBytes },
     });
+    this.emitEvent('fleet.updated');
     return snap;
   }
 
@@ -570,9 +837,8 @@ export class FleetManager {
     targetNodeId?: string,
     withData = true,
     source: 'ui' | 'mcp' | 'ai' = 'ui',
-  ): Promise<{ newPhone: PhoneRecord; snapshotId?: string }> {
-    const phone = this.db.getPhone(phoneId);
-    if (!phone) throw new Error(`Phone '${phoneId}' not found.`);
+  ): Promise<{ newPhone: PhoneRecord; snapshotId?: string; restoredData: boolean }> {
+    const phone = this.requirePhone(phoneId);
     if (phone.kind !== 'redroid') {
       throw new Error('Only virtual Redroid phones can be rotated between cloud servers.');
     }
@@ -588,6 +854,7 @@ export class FleetManager {
     }
 
     this.db.updatePhoneFields(phone.id, { status: 'rotating' });
+    this.emitEvent('fleet.updated');
     let snap: SnapshotRecord | undefined;
 
     try {
@@ -595,7 +862,6 @@ export class FleetManager {
         snap = await this.createSnapshot(phone.id, source);
       }
 
-      // Launch fresh instance on target node with identical identity/display/proxy/GPS
       const newPhone = await this.createRedroidPhone({
         name: phone.name,
         nodeId: targetNode.id,
@@ -606,9 +872,9 @@ export class FleetManager {
         fps: phone.fps,
         groupTag: phone.group_tag ?? undefined,
         source,
+        snapshotPath: snap?.file_path,
       });
 
-      // Restore proxy & GPS if previously set
       if (phone.proxy_url) {
         await this.setProxy(newPhone.id, phone.proxy_url, source).catch(() => {});
       }
@@ -616,7 +882,6 @@ export class FleetManager {
         await this.setGpsLocation(newPhone.id, phone.gps_lat, phone.gps_lng, source).catch(() => {});
       }
 
-      // Stop old phone on previous node (keep volume safe until user deletes)
       await this.controlPhone(phone.id, 'stop', source).catch(() => {});
 
       this.db.logAudit({
@@ -624,17 +889,19 @@ export class FleetManager {
         action: 'phone.rotate',
         phone_id: newPhone.id,
         node_id: targetNode.id,
-        detail: { fromNode: phone.node_id, toNode: targetNode.id, snapshotId: snap?.id },
+        detail: { fromNode: phone.node_id, toNode: targetNode.id, snapshotId: snap?.id, restoredData: Boolean(snap) },
       });
 
-      return { newPhone, snapshotId: snap?.id };
+      this.emitEvent('fleet.updated');
+      return { newPhone, snapshotId: snap?.id, restoredData: Boolean(snap) };
     } catch (err) {
       this.db.updatePhoneFields(phone.id, { status: 'error' });
+      this.emitEvent('fleet.updated');
       throw err;
     }
   }
 
-  // --- Unified Device Actions (Local OR Remote Node) ---
+  // --- Unified Device Actions (Local OR Remote Agent OR Federated Remote Hub) ---
   private requirePhone(phoneId: string): PhoneRecord {
     const p = this.db.getPhone(phoneId);
     if (!p) throw new Error(`Phone '${phoneId}' not found.`);
@@ -643,6 +910,15 @@ export class FleetManager {
 
   async screenshot(phoneId: string): Promise<Buffer> {
     const p = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      const url = `${rm.remoteHubUrl!.replace(/\/$/, '')}/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/screenshot`;
+      const headers: Record<string, string> = {};
+      if (rm.remoteApiKey) headers.Authorization = `Bearer ${rm.remoteApiKey}`;
+      const res = await this.hubFetch(url, { headers });
+      if (!res.ok) throw new Error(`Remote screenshot HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    }
     if (p.node_id === 'local') return adbScreencapPng(p.adb_serial);
     const res = await this.agentHub.call<{ pngBase64: string }>(p.node_id, 'adb.screenshot', {
       serial: p.adb_serial,
@@ -652,18 +928,41 @@ export class FleetManager {
 
   async uiTree(phoneId: string): Promise<UiElement[]> {
     const p = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      const res = await this.remoteHubCall<{ elements: UiElement[] }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/ui-tree`,
+      );
+      return res.elements || [];
+    }
     if (p.node_id === 'local') return adbUiTree(p.adb_serial);
     return this.agentHub.call<UiElement[]>(p.node_id, 'adb.uiTree', { serial: p.adb_serial });
   }
 
   async currentApp(phoneId: string): Promise<string> {
     const p = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      const res = await this.remoteHubCall<{ currentApp: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/ui-tree`,
+      );
+      return res.currentApp || 'unknown';
+    }
     if (p.node_id === 'local') return adbCurrentApp(p.adb_serial);
     return this.agentHub.call<string>(p.node_id, 'adb.currentApp', { serial: p.adb_serial });
   }
 
   async deviceInfo(phoneId: string): Promise<Record<string, string>> {
     const p = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      return this.remoteHubCall<Record<string, string>>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/info`,
+      );
+    }
     if (p.node_id === 'local') return adbDeviceProps(p.adb_serial);
     return this.agentHub.call<Record<string, string>>(p.node_id, 'adb.props', {
       serial: p.adb_serial,
@@ -672,7 +971,14 @@ export class FleetManager {
 
   async tap(phoneId: string, x: number, y: number, source: 'ui' | 'mcp' | 'ai' = 'ui') {
     const p = this.requirePhone(phoneId);
-    if (p.node_id === 'local') await adbTap(p.adb_serial, x, y);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      await this.remoteHubCall(rm, `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/input`, 'POST', {
+        type: 'tap',
+        x,
+        y,
+      });
+    } else if (p.node_id === 'local') await adbTap(p.adb_serial, x, y);
     else await this.agentHub.call(p.node_id, 'adb.tap', { serial: p.adb_serial, x, y });
     if (source !== 'ui') {
       this.db.logAudit({ source, action: 'phone.tap', phone_id: phoneId, detail: { x, y } });
@@ -681,11 +987,16 @@ export class FleetManager {
 
   async longPress(phoneId: string, x: number, y: number, durationMs = 700, source: 'ui' | 'mcp' | 'ai' = 'ui') {
     const p = this.requirePhone(phoneId);
-    if (p.node_id === 'local') await adbLongPress(p.adb_serial, x, y, durationMs);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      await this.remoteHubCall(rm, `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/input`, 'POST', {
+        type: 'long_press',
+        x,
+        y,
+        durationMs,
+      });
+    } else if (p.node_id === 'local') await adbLongPress(p.adb_serial, x, y, durationMs);
     else await this.agentHub.call(p.node_id, 'adb.longPress', { serial: p.adb_serial, x, y, durationMs });
-    if (source !== 'ui') {
-      this.db.logAudit({ source, action: 'phone.longPress', phone_id: phoneId, detail: { x, y, durationMs } });
-    }
   }
 
   async swipe(
@@ -698,7 +1009,17 @@ export class FleetManager {
     source: 'ui' | 'mcp' | 'ai' = 'ui',
   ) {
     const p = this.requirePhone(phoneId);
-    if (p.node_id === 'local') await adbSwipe(p.adb_serial, x1, y1, x2, y2, durationMs);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      await this.remoteHubCall(rm, `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/input`, 'POST', {
+        type: 'swipe',
+        x1,
+        y1,
+        x2,
+        y2,
+        durationMs,
+      });
+    } else if (p.node_id === 'local') await adbSwipe(p.adb_serial, x1, y1, x2, y2, durationMs);
     else await this.agentHub.call(p.node_id, 'adb.swipe', { serial: p.adb_serial, x1, y1, x2, y2, durationMs });
     if (source !== 'ui') {
       this.db.logAudit({ source, action: 'phone.swipe', phone_id: phoneId, detail: { x1, y1, x2, y2 } });
@@ -707,7 +1028,13 @@ export class FleetManager {
 
   async typeText(phoneId: string, text: string, source: 'ui' | 'mcp' | 'ai' = 'ui') {
     const p = this.requirePhone(phoneId);
-    if (p.node_id === 'local') await adbTypeText(p.adb_serial, text);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      await this.remoteHubCall(rm, `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/input`, 'POST', {
+        type: 'text',
+        text,
+      });
+    } else if (p.node_id === 'local') await adbTypeText(p.adb_serial, text);
     else await this.agentHub.call(p.node_id, 'adb.typeText', { serial: p.adb_serial, text });
     if (source !== 'ui') {
       this.db.logAudit({ source, action: 'phone.type', phone_id: phoneId, detail: { length: text.length } });
@@ -716,7 +1043,13 @@ export class FleetManager {
 
   async pressKey(phoneId: string, key: string | number, source: 'ui' | 'mcp' | 'ai' = 'ui') {
     const p = this.requirePhone(phoneId);
-    if (p.node_id === 'local') await adbPressKey(p.adb_serial, key);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      await this.remoteHubCall(rm, `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/input`, 'POST', {
+        type: 'key',
+        key,
+      });
+    } else if (p.node_id === 'local') await adbPressKey(p.adb_serial, key);
     else await this.agentHub.call(p.node_id, 'adb.pressKey', { serial: p.adb_serial, key });
     if (source !== 'ui') {
       this.db.logAudit({ source, action: 'phone.key', phone_id: phoneId, detail: { key } });
@@ -725,29 +1058,56 @@ export class FleetManager {
 
   async openApp(phoneId: string, packageName: string, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbOpenApp(p.adb_serial, packageName)
-        : await this.agentHub.call<string>(p.node_id, 'adb.openApp', {
-            serial: p.adb_serial,
-            packageName,
-          });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ output: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/open-app`,
+        'POST',
+        { packageName },
+      );
+      out = r.output;
+    } else if (p.node_id === 'local') {
+      out = await adbOpenApp(p.adb_serial, packageName);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.openApp', { serial: p.adb_serial, packageName });
+    }
     this.db.logAudit({ source, action: 'phone.openApp', phone_id: phoneId, detail: { packageName } });
     return out;
   }
 
   async openUrl(phoneId: string, url: string, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbOpenUrl(p.adb_serial, url)
-        : await this.agentHub.call<string>(p.node_id, 'adb.openUrl', { serial: p.adb_serial, url });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ output: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/open-url`,
+        'POST',
+        { url },
+      );
+      out = r.output;
+    } else if (p.node_id === 'local') {
+      out = await adbOpenUrl(p.adb_serial, url);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.openUrl', { serial: p.adb_serial, url });
+    }
     this.db.logAudit({ source, action: 'phone.openUrl', phone_id: phoneId, detail: { url } });
     return out;
   }
 
   async listPackages(phoneId: string, thirdPartyOnly = true): Promise<string[]> {
     const p = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(p);
+    if (rm) {
+      const r = await this.remoteHubCall<{ packages: string[] }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/apps?all=${thirdPartyOnly ? 'false' : 'true'}`,
+      );
+      return r.packages || [];
+    }
     if (p.node_id === 'local') return adbListPackages(p.adb_serial, thirdPartyOnly);
     return this.agentHub.call<string[]>(p.node_id, 'adb.listPackages', {
       serial: p.adb_serial,
@@ -780,23 +1140,44 @@ export class FleetManager {
 
   async uninstallApp(phoneId: string, packageName: string, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbUninstallApp(p.adb_serial, packageName)
-        : await this.agentHub.call<string>(p.node_id, 'adb.uninstallApp', {
-            serial: p.adb_serial,
-            packageName,
-          });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ output: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/apps/${encodeURIComponent(packageName)}`,
+        'DELETE',
+      );
+      out = r.output;
+    } else if (p.node_id === 'local') {
+      out = await adbUninstallApp(p.adb_serial, packageName);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.uninstallApp', {
+        serial: p.adb_serial,
+        packageName,
+      });
+    }
     this.db.logAudit({ source, action: 'phone.uninstallApp', phone_id: phoneId, detail: { packageName } });
     return out;
   }
 
   async shell(phoneId: string, command: string, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbShell(p.adb_serial, command)
-        : await this.agentHub.call<string>(p.node_id, 'adb.shell', { serial: p.adb_serial, command });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ output: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/shell`,
+        'POST',
+        { command },
+      );
+      out = r.output;
+    } else if (p.node_id === 'local') {
+      out = await adbShell(p.adb_serial, command);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.shell', { serial: p.adb_serial, command });
+    }
     this.db.logAudit({
       source,
       action: 'phone.shell',
@@ -808,10 +1189,21 @@ export class FleetManager {
 
   async setProxy(phoneId: string, proxyUrl: string | null, source: 'ui' | 'mcp' | 'ai' = 'ui'): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbSetProxy(p.adb_serial, proxyUrl)
-        : await this.agentHub.call<string>(p.node_id, 'adb.setProxy', { serial: p.adb_serial, proxyUrl });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ message: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/proxy`,
+        'POST',
+        { proxyUrl },
+      );
+      out = r.message;
+    } else if (p.node_id === 'local') {
+      out = await adbSetProxy(p.adb_serial, proxyUrl);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.setProxy', { serial: p.adb_serial, proxyUrl });
+    }
     this.db.updatePhoneFields(phoneId, { proxy_url: proxyUrl });
     this.db.logAudit({ source, action: 'phone.setProxy', phone_id: phoneId, detail: { proxyUrl } });
     return out;
@@ -824,20 +1216,30 @@ export class FleetManager {
     source: 'ui' | 'mcp' | 'ai' = 'ui',
   ): Promise<string> {
     const p = this.requirePhone(phoneId);
-    const out =
-      p.node_id === 'local'
-        ? await adbSetGpsLocation(p.adb_serial, lat, lng)
-        : await this.agentHub.call<string>(p.node_id, 'adb.setLocation', {
-            serial: p.adb_serial,
-            lat,
-            lng,
-          });
+    const rm = this.getRemoteMeta(p);
+    let out: string;
+    if (rm) {
+      const r = await this.remoteHubCall<{ message: string }>(
+        rm,
+        `/api/phones/${encodeURIComponent(rm.remotePhoneId!)}/location`,
+        'POST',
+        { lat, lng },
+      );
+      out = r.message;
+    } else if (p.node_id === 'local') {
+      out = await adbSetGpsLocation(p.adb_serial, lat, lng);
+    } else {
+      out = await this.agentHub.call<string>(p.node_id, 'adb.setLocation', {
+        serial: p.adb_serial,
+        lat,
+        lng,
+      });
+    }
     this.db.updatePhoneFields(phoneId, { gps_lat: lat, gps_lng: lng });
     this.db.logAudit({ source, action: 'phone.setLocation', phone_id: phoneId, detail: { lat, lng } });
     return out;
   }
 
-  // --- Master-Slave Group Sync across multiple phones & nodes ---
   async groupSyncAction(
     phoneIds: string[],
     event:
@@ -883,6 +1285,35 @@ export class FleetManager {
 
   subscribeStream(phoneId: string, ws: WebSocket, preferredMode: 'auto' | 'png' = 'auto') {
     const phone = this.requirePhone(phoneId);
+    const rm = this.getRemoteMeta(phone);
+    if (rm) {
+      // Stream federated remote-hub phone via authenticated screenshot loop over WebSocket
+      let closed = false;
+      let busy = false;
+      ws.send(JSON.stringify({ type: 'meta', mode: 'png', width: phone.width, height: phone.height }));
+      const tick = async () => {
+        if (closed || busy || ws.readyState !== 1) return;
+        busy = true;
+        try {
+          const png = await this.screenshot(phoneId);
+          if (png.length > 24 && png.readUInt32BE(0) === 0x89504e47) {
+            ws.send(Buffer.concat([Buffer.from([FRAME_PNG]), png]));
+          }
+        } catch {
+          // ignore transient frame error
+        } finally {
+          busy = false;
+        }
+      };
+      void tick();
+      const timer = setInterval(() => void tick(), 450);
+      ws.on('close', () => {
+        closed = true;
+        clearInterval(timer);
+      });
+      return;
+    }
+
     const phoneKey = `${phone.node_id}:${phone.adb_serial}`;
     if (phone.node_id === 'local') {
       this.streams.subscribe(phoneKey, phone.adb_serial, ws, preferredMode);
@@ -891,8 +1322,3 @@ export class FleetManager {
     }
   }
 }
-
-function candidatesFallback(node: NodeRecord): boolean {
-  return node.id === 'local';
-}
-

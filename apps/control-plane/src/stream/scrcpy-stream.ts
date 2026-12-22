@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import type { WebSocket } from 'ws';
 import { adbScreencapPng, runAdb } from '../adb/adb.js';
+import { getAdbBinary } from '../adb/ensure-adb.js';
 
 const SCRCPY_VERSION = '5.2';
 const SCRCPY_RELEASE_URL = `https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION}`;
@@ -25,7 +26,7 @@ export class ScreenStreamManager {
   private nextPort = 27200;
   private scrcpyJarPath: string | null = null;
 
-  constructor(private readonly rootDir: string) {}
+  constructor(public readonly rootDir: string) {}
 
   async ensureScrcpyServer(): Promise<string> {
     if (this.scrcpyJarPath && fs.existsSync(this.scrcpyJarPath)) {
@@ -175,7 +176,7 @@ class DeviceStreamSession {
       );
 
       this.proc = spawn(
-        'adb',
+        getAdbBinary(this.manager.rootDir),
         [
           '-s',
           this.adbSerial,

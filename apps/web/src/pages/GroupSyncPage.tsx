@@ -1,15 +1,30 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Home, Layers, Send, Square, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  Grid,
+  Home,
+  Layers,
+  PictureInPicture2,
+  RefreshCw,
+  Send,
+  Square,
+  Upload,
+} from 'lucide-react';
 import { PhoneCanvas, type NormalizedInputEvent } from '../components/PhoneCanvas';
 import { api, uploadApk, type PhoneItem } from '../lib/api';
+import { getDesktop } from '../lib/desktop';
 
 interface Props {
   phones: PhoneItem[];
+  onOpenPhone?: (id: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-export const GroupSyncPage: React.FC<Props> = ({ phones, onToast }) => {
+export const GroupSyncPage: React.FC<Props> = ({ phones, onOpenPhone, onToast }) => {
+  const desktop = getDesktop();
   const running = phones.filter((p) => p.status === 'running');
+  const [subMode, setSubMode] = useState<'grid' | 'sync'>('grid');
+  const [tileSize, setTileSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [masterId, setMasterId] = useState<string>(running[0]?.id || '');
   const [followers, setFollowers] = useState<string[]>(running.slice(1).map((p) => p.id));
   const [broadcastText, setBroadcastText] = useState('');
@@ -60,20 +75,137 @@ export const GroupSyncPage: React.FC<Props> = ({ phones, onToast }) => {
     }
   };
 
+  const gridCols =
+    tileSize === 'sm'
+      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+      : tileSize === 'lg'
+        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
+
+  const imgHeight = tileSize === 'sm' ? 'h-48' : tileSize === 'lg' ? 'h-80' : 'h-64';
+
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between border-b border-line pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <div>
-          <h1 className="text-base font-semibold tracking-tight text-zinc-100">Multi-Phone Wall & Group Sync</h1>
+          <h1 className="text-base font-semibold tracking-tight text-zinc-100">
+            Multi-Phone Wall & Group Sync
+          </h1>
           <p className="mt-0.5 text-xs text-zinc-500">
-            Mirror taps, swipes, keys, typing, and APK installs across virtual and real Android devices simultaneously.
+            Monitor every cloud & real Android device in one grid, pop out floating windows, or mirror actions across N phones simultaneously.
           </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {subMode === 'grid' && (
+            <div className="flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 font-mono text-[10.5px]">
+              {(['sm', 'md', 'lg'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  onClick={() => setTileSize(sz)}
+                  className={`rounded px-2 py-0.5 uppercase ${
+                    tileSize === sz ? 'bg-elevated text-zinc-100' : 'text-zinc-500'
+                  }`}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 text-xs">
+            <button
+              onClick={() => setSubMode('grid')}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium ${
+                subMode === 'grid' ? 'bg-elevated text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Grid className="h-3 w-3" /> Grid Wall ({phones.length})
+            </button>
+            <button
+              onClick={() => setSubMode('sync')}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium ${
+                subMode === 'sync' ? 'bg-elevated text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Layers className="h-3 w-3" /> Group Sync
+            </button>
+          </div>
+
+          <button
+            onClick={() => setTick(Date.now())}
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-line bg-surface text-zinc-400 hover:text-zinc-100"
+            title="Refresh live frames"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
-      {!activeMaster ? (
+      {phones.length === 0 ? (
         <div className="desk-panel rounded-lg p-10 text-center text-xs text-zinc-500">
-          Start at least 1 local/agent device to enable Group Sync.
+          No devices connected yet. Link a GitHub Codespace, launch a Redroid server node, or connect a real USB/Wi-Fi phone.
+        </div>
+      ) : subMode === 'grid' ? (
+        <div className={`grid gap-4 ${gridCols}`}>
+          {phones.map((p) => (
+            <div key={p.id} className="desk-panel flex flex-col overflow-hidden rounded-lg">
+              <div className="flex items-center justify-between border-b border-line bg-chrome px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      p.status === 'running' ? 'bg-emerald-500' : 'bg-zinc-600'
+                    }`}
+                  />
+                  <span className="truncate text-xs font-medium text-zinc-100">{p.name}</span>
+                </div>
+                <span className="shrink-0 font-mono text-[10px] text-zinc-500">{p.node_id}</span>
+              </div>
+
+              <div
+                onClick={() => onOpenPhone?.(p.id)}
+                className={`flex ${imgHeight} cursor-pointer items-center justify-center bg-black p-2`}
+              >
+                {p.status === 'running' ? (
+                  <img
+                    src={`/api/phones/${encodeURIComponent(p.id)}/screenshot?t=${tick}`}
+                    alt={p.name}
+                    className="h-full w-auto object-contain"
+                  />
+                ) : (
+                  <span className="font-mono text-[11px] uppercase text-zinc-600">{p.status}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between border-t border-line bg-surface px-2.5 py-2">
+                <button
+                  onClick={() => onOpenPhone?.(p.id)}
+                  className="rounded bg-elevated px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-700"
+                >
+                  Open Studio
+                </button>
+                {desktop?.isElectron && p.status === 'running' && (
+                  <button
+                    onClick={() =>
+                      void desktop.popOutPhone({
+                        id: `phone-${p.id}`,
+                        title: p.name,
+                        url: `${window.location.origin}/?popout=${encodeURIComponent(p.id)}`,
+                        alwaysOnTop: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-line px-2 py-1 text-[10.5px] text-zinc-400 hover:text-zinc-100"
+                  >
+                    <PictureInPicture2 className="h-3 w-3" /> Pop Out
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : !activeMaster ? (
+        <div className="desk-panel rounded-lg p-10 text-center text-xs text-zinc-500">
+          Start at least 1 running device to enable Master-Slave Group Sync.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -88,12 +220,14 @@ export const GroupSyncPage: React.FC<Props> = ({ phones, onToast }) => {
                 className="desk-input rounded-md px-2.5 py-1 text-xs"
               >
                 {running.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
                 ))}
               </select>
             </div>
 
-            <PhoneCanvas phoneId={activeMaster.id} onNormalizedInput={mirrorEvent} maxHeightClass="max-h-[62vh]" />
+            <PhoneCanvas phoneId={activeMaster.id} onNormalizedInput={mirrorEvent} maxHeightClass="max-h-[60vh]" />
 
             <div className="desk-panel flex w-full max-w-sm flex-col gap-2 rounded-lg p-3">
               <div className="grid grid-cols-3 gap-1.5">
@@ -143,23 +277,20 @@ export const GroupSyncPage: React.FC<Props> = ({ phones, onToast }) => {
               <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-dashed border-line-strong py-1.5 text-[11px] text-zinc-400 hover:border-zinc-400 hover:text-zinc-200">
                 <Upload className="h-3 w-3" />
                 {batchBusy ? 'Installing...' : `Batch Install APK (${1 + targetFollowers.length})`}
-                <input type="file" accept=".apk" className="hidden" onChange={(e) => void broadcastBatchApk(e.target.files?.[0])} />
+                <input
+                  type="file"
+                  accept=".apk"
+                  className="hidden"
+                  onChange={(e) => void broadcastBatchApk(e.target.files?.[0])}
+                />
               </label>
             </div>
           </div>
 
           <div className="space-y-3 lg:col-span-7">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-zinc-300">
-                Synced Followers ({targetFollowers.length} selected)
-              </span>
-              <button
-                onClick={() => setTick(Date.now())}
-                className="rounded border border-line bg-surface px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-100"
-              >
-                Refresh Thumbnails
-              </button>
-            </div>
+            <span className="text-xs font-medium text-zinc-300">
+              Synced Followers ({targetFollowers.length} selected)
+            </span>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {running

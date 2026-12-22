@@ -49,6 +49,10 @@ export const App: React.FC = () => {
   const [github, setGithub] = useState<GitHubUserInfo>({ connected: false });
   const [codespaces, setCodespaces] = useState<GitHubCodespaceItem[]>([]);
   const [remoteHubs, setRemoteHubs] = useState<LinkedRemoteHub[]>([]);
+  const [adbState, setAdbState] = useState<{ ready: boolean; version?: string; installing: boolean }>({
+    ready: false,
+    installing: false,
+  });
 
   // Active center selection
   const [selectedPhoneId, setSelectedPhoneId] = useState<string | null>(null);
@@ -88,12 +92,17 @@ export const App: React.FC = () => {
 
   const refreshFleet = useCallback(async () => {
     try {
-      const [ov, profs] = await Promise.all([
+      const [ov, profs, adbSt] = await Promise.all([
         api<OverviewResponse>('/api/overview'),
         api<SpoofProfile[]>('/api/profiles'),
+        api<{ ready: boolean; version?: string; installing: boolean }>('/api/adb/status').catch(() => ({
+          ready: false,
+          installing: false,
+        })),
       ]);
       setOverview(ov);
       setProfiles(profs);
+      setAdbState(adbSt);
       if (!selectedPhoneId && !selectedCodespaceName && !selectedHubId && ov.phones.length > 0) {
         setSelectedPhoneId(ov.phones[0].id);
       }
@@ -117,7 +126,23 @@ export const App: React.FC = () => {
     void refreshFleet();
     void refreshCodespaces();
     const timer = setInterval(() => void refreshFleet(), 15000);
-    return () => clearInterval(timer);
+
+    // Real-time WebSocket event subscription for instant USB/node/phone updates
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(`${proto}//${window.location.host}/ws/events`);
+      ws.onmessage = () => {
+        void refreshFleet();
+      };
+    } catch {
+      // ignore
+    }
+
+    return () => {
+      clearInterval(timer);
+      ws?.close();
+    };
   }, [popoutPhoneId, refreshFleet, refreshCodespaces]);
 
   // Dedicated floating pop-out phone window
@@ -415,7 +440,7 @@ export const App: React.FC = () => {
           )}
           {view === 'wall' && (
             <div className="p-6">
-              <GroupSyncPage phones={phones} onToast={showToast} />
+              <GroupSyncPage phones={phones} onOpenPhone={selectPhone} onToast={showToast} />
             </div>
           )}
           {view === 'nodes' && (
@@ -453,6 +478,29 @@ export const App: React.FC = () => {
             <span className={`h-1.5 w-1.5 rounded-full ${github.connected ? 'bg-emerald-500' : 'bg-zinc-600'}`} />
             GitHub: {github.connected ? `${github.login} (${codespaces.length} CS)` : 'Not linked'}
           </span>
+          <button
+            onClick={async () => {
+              if (adbState.ready) return;
+              const tid = toast.loading('Downloading official Google Android ADB platform-tools...');
+              const r = await api<{ ready: boolean; version?: string; error?: string }>('/api/adb/install', {
+                method: 'POST',
+              });
+              if (r.ready) {
+                toast.success(`ADB ready: ${r.version}`, { id: tid });
+                void refreshFleet();
+              } else {
+                toast.error(r.error || 'ADB install failed', { id: tid });
+              }
+            }}
+            className="flex items-center gap-1.5 hover:text-zinc-200"
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                adbState.ready ? 'bg-emerald-500' : adbState.installing ? 'animate-pulse bg-amber-400' : 'bg-zinc-600'
+              }`}
+            />
+            ADB: {adbState.ready ? 'Ready' : adbState.installing ? 'Installing...' : 'Click to install'}
+          </button>
           <span>Nodes: {overview?.stats.onlineNodes ?? 0}/{overview?.stats.totalNodes ?? 0}</span>
           <span>Phones: {overview?.stats.runningPhones ?? 0} live</span>
         </div>

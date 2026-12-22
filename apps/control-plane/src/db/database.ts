@@ -113,26 +113,33 @@ export class ZenoDatabase {
 
   private seedDefaults() {
     const now = new Date().toISOString();
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+    const isWinOrMac = process.platform === 'win32' || process.platform === 'darwin';
+    const isCodespace = Boolean(process.env.CODESPACES || process.env.CODESPACE_NAME);
+    const hasBinder = !isWinOrMac && (fs.existsSync('/dev/binder') || fs.existsSync('/dev/binderfs'));
+    const hasKvm = !isWinOrMac && fs.existsSync('/dev/kvm');
+
+    let kind: NodeKind = 'real-bridge';
+    let name = `Desktop Real-Device Hub (${os.hostname()})`;
+    let binderMode = 'real-bridge';
+
+    if (isCodespace) {
+      kind = 'codespace-kvm';
+      name = `GitHub Codespace (${process.env.CODESPACE_NAME?.slice(0, 18) ?? 'local'})`;
+      binderMode = hasBinder ? 'native' : hasKvm ? 'kvm-vm' : 'adb-only';
+    } else if (!isWinOrMac && arch === 'arm64' && hasBinder) {
+      kind = 'oracle-arm64';
+      name = `ARM64 Cloud Node (${os.hostname()})`;
+      binderMode = 'native';
+    } else if (!isWinOrMac && (hasBinder || hasKvm)) {
+      kind = 'docker-native';
+      name = `Linux Docker Host (${os.hostname()})`;
+      binderMode = hasBinder ? 'native' : 'kvm-vm';
+    }
+
+    const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
     const localNode = this.getNode('local');
     if (!localNode) {
-      const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
-      const isCodespace = Boolean(process.env.CODESPACES || process.env.CODESPACE_NAME);
-      const hasBinder = fs.existsSync('/dev/binder') || fs.existsSync('/dev/binderfs');
-      const hasKvm = fs.existsSync('/dev/kvm');
-      let kind: NodeKind = 'local';
-      let name = 'Local Hub Node';
-      if (isCodespace) {
-        kind = 'codespace-kvm';
-        name = `GitHub Codespace (${process.env.CODESPACE_NAME?.slice(0, 18) ?? 'local'})`;
-      } else if (arch === 'arm64' && hasBinder) {
-        kind = 'oracle-arm64';
-        name = 'ARM64 Cloud Node (Local)';
-      } else if (hasBinder) {
-        kind = 'docker-native';
-        name = `Linux Docker Host (${os.hostname()})`;
-      }
-
-      const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
       this.db
         .prepare(
           `INSERT INTO nodes (id, name, kind, arch, status, max_phones, priority, ram_total_mb, binder_mode, has_kvm, last_seen_at, created_at)
@@ -145,11 +152,18 @@ export class ZenoDatabase {
           arch,
           totalMemMb >= 14000 ? 4 : 2,
           totalMemMb,
-          hasBinder ? 'native' : hasKvm ? 'kvm-vm' : 'adb-only',
+          binderMode,
           hasKvm ? 1 : 0,
           now,
           now,
         );
+    } else {
+      // Keep local node classification accurate across OS / upgrades
+      this.db
+        .prepare(
+          `UPDATE nodes SET name = ?, kind = ?, arch = ?, binder_mode = ?, has_kvm = ?, ram_total_mb = ?, last_seen_at = ? WHERE id = 'local'`,
+        )
+        .run(name, kind, arch, binderMode, hasKvm ? 1 : 0, totalMemMb, now);
     }
 
     const keys = this.listApiKeys();

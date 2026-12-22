@@ -1,15 +1,60 @@
 const { app, BrowserWindow, ipcMain, shell, session, net } = require('electron');
 const { spawn } = require('node:child_process');
+const http = require('node:http');
 const path = require('node:path');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const PORT = Number(process.env.ZENOPHONE_PORT || 3000);
+const PROXY_PORT = Number(process.env.ZENOPHONE_PROXY_PORT || 3001);
 const HUB_URL = `http://127.0.0.1:${PORT}`;
 const PARTITION = 'persist:zenophone';
 
 let mainWindow = null;
 let serverProc = null;
+let proxyServer = null;
 const popoutWindows = new Map();
+
+// Authenticated loopback proxy so the embedded Control Plane can reach
+// PRIVATE GitHub Codespace ports (-3000.app.github.dev) using Electron's GitHub cookies!
+function startAuthProxy() {
+  return new Promise((resolve) => {
+    proxyServer = http.createServer(async (req, res) => {
+      try {
+        const parsed = new URL(req.url || '/', `http://127.0.0.1:${PROXY_PORT}`);
+        const target = parsed.searchParams.get('url');
+        if (!target || !/^https?:\/\//i.test(target)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid target url' }));
+          return;
+        }
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const bodyBuf = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+        const headers = {};
+        if (req.headers['content-type']) headers['content-type'] = String(req.headers['content-type']);
+        if (req.headers['authorization']) headers['authorization'] = String(req.headers['authorization']);
+        if (req.headers['accept']) headers['accept'] = String(req.headers['accept']);
+
+        const ses = session.fromPartition(PARTITION);
+        const upstream = await net.fetch(target, {
+          method: req.method || 'GET',
+          headers,
+          body: req.method === 'GET' || req.method === 'HEAD' ? undefined : bodyBuf,
+          session: ses,
+        });
+        const outBuf = Buffer.from(await upstream.arrayBuffer());
+        const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+        res.writeHead(upstream.status, { 'Content-Type': ct });
+        res.end(outBuf);
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+    });
+    proxyServer.listen(PROXY_PORT, '127.0.0.1', () => resolve());
+    proxyServer.on('error', () => resolve());
+  });
+}
 
 async function waitForHealth(url, timeoutMs = 20000) {
   const start = Date.now();
@@ -38,6 +83,7 @@ async function ensureControlPlane() {
       ...process.env,
       ZENOPHONE_PORT: String(PORT),
       ZENOPHONE_HOST: '127.0.0.1',
+      ZENOPHONE_ELECTRON_PROXY: `http://127.0.0.1:${PROXY_PORT}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -208,6 +254,7 @@ ipcMain.handle('phone:popout', (_ev, opts) => {
 });
 
 app.whenReady().then(async () => {
+  await startAuthProxy();
   await ensureControlPlane();
   createMainWindow();
 
@@ -221,6 +268,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (proxyServer) {
+    try { proxyServer.close(); } catch {}
+    proxyServer = null;
+  }
   if (serverProc && !serverProc.killed) {
     serverProc.kill('SIGTERM');
     serverProc = null;

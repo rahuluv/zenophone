@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { configureAdbRoot } from './adb/adb.js';
+import { checkAdbStatus, ensureAdbInstalled } from './adb/ensure-adb.js';
 import { AiCopilotEngine } from './ai/copilot.js';
 import { ZenoDatabase } from './db/database.js';
 import { RemoteAgentHub } from './fleet/agent-hub.js';
@@ -38,6 +40,7 @@ function resolvePublicBaseUrl(reqHost?: string, proto?: string): string {
 }
 
 async function main() {
+  configureAdbRoot(ROOT_DIR);
   const dbPath = path.join(ROOT_DIR, '.zenophone', 'zenophone.db');
   const db = new ZenoDatabase(dbPath);
   const agentHub = new RemoteAgentHub(db);
@@ -46,9 +49,25 @@ async function main() {
   const copilot = new AiCopilotEngine(fleet);
   const github = new GitHubCodespacesBridge(db);
 
+  // Auto-provision official Google Android platform-tools (adb) in background if missing
+  void checkAdbStatus(ROOT_DIR).then((st) => {
+    if (!st.ready) {
+      console.log('[ZenoPhone] adb not found on PATH -> auto-downloading official Android platform-tools...');
+      void ensureAdbInstalled(ROOT_DIR).then((res) => {
+        if (res.ready) {
+          console.log(`[ZenoPhone] adb ready: ${res.version} (${res.path})`);
+          void fleet.refreshLocalTelemetry().catch(() => {});
+          fleet.emitEvent('adb.ready', res);
+        }
+      });
+    }
+  });
+
   await fleet.refreshLocalTelemetry().catch(() => {});
+  void fleet.syncRemoteHubs(github.listRemoteHubs()).catch(() => {});
   const telemetryTimer = setInterval(() => {
     void fleet.refreshLocalTelemetry().catch(() => {});
+    void fleet.syncRemoteHubs(github.listRemoteHubs()).catch(() => {});
   }, 15000);
 
   const app = Fastify({ logger: false, bodyLimit: 128 * 1024 * 1024 });
@@ -168,11 +187,31 @@ async function main() {
       return;
     }
     agentHub.registerConnection(node.id, socket);
+    fleet.emitEvent('fleet.updated');
+  });
+
+  app.get('/ws/events', { websocket: true }, (socket) => {
+    const off = fleet.onEvent((ev) => {
+      if (socket.readyState === 1) {
+        socket.send(JSON.stringify(ev));
+      }
+    });
+    socket.on('close', off);
   });
 
   // =========================================================================
-  // Core Overview & Health
+  // Core Overview, ADB Provisioner & Health
   // =========================================================================
+  app.get('/api/adb/status', async () => checkAdbStatus(ROOT_DIR));
+
+  app.post('/api/adb/install', async () => {
+    const res = await ensureAdbInstalled(ROOT_DIR);
+    if (res.ready) {
+      await fleet.refreshLocalTelemetry().catch(() => {});
+      fleet.emitEvent('adb.ready', res);
+    }
+    return res;
+  });
   app.get('/api/health', async () => ({
     ok: true,
     version: '2.0.0',
@@ -203,7 +242,13 @@ async function main() {
 
   app.post('/api/sync', async () => {
     await fleet.refreshLocalTelemetry();
-    return { ok: true, phones: db.listPhones(), nodes: db.listNodes().map(({ token_plain: _t, ...n }) => n) };
+    const federatedCount = await fleet.syncRemoteHubs(github.listRemoteHubs()).catch(() => 0);
+    return {
+      ok: true,
+      federatedCount,
+      phones: db.listPhones(),
+      nodes: db.listNodes().map(({ token_plain: _t, ...n }) => n),
+    };
   });
 
   // =========================================================================
@@ -618,6 +663,21 @@ async function main() {
   app.get('/api/github/codespaces', async (_req, reply) => {
     try {
       const codespaces = await github.listCodespaces();
+      // Auto-federate running Codespaces' Studio (:3000) phones into local Devices list!
+      const autoHubs: LinkedRemoteHub[] = codespaces
+        .filter((c) => c.state === 'Available')
+        .map((c) => ({
+          id: `cs-${c.name.slice(-8)}`,
+          name: c.displayName,
+          kind: 'codespace',
+          studioUrl: c.studioUrl,
+          wsScrcpyUrl: c.wsScrcpyUrl,
+          codespaceName: c.name,
+          createdAt: c.createdAt,
+        }));
+      if (autoHubs.length > 0) {
+        void fleet.syncRemoteHubs(autoHubs).catch(() => {});
+      }
       return { codespaces };
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
@@ -678,7 +738,8 @@ async function main() {
     };
     const probe = await github.probeRemoteHub(hub.studioUrl, hub.apiKey);
     const hubs = github.saveRemoteHub(hub);
-    return { hub, hubs, probe };
+    const federatedCount = await fleet.syncRemoteHubs([hub]).catch(() => 0);
+    return { hub, hubs, probe, federatedCount };
   });
 
   app.delete('/api/remote-hubs/:id', async (req) => {

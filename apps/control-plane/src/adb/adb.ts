@@ -1,8 +1,14 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { UiElement } from '../types.js';
+import { getAdbBinary } from './ensure-adb.js';
 
 const execFileAsync = promisify(execFile);
+let configuredRootDir: string | undefined;
+
+export function configureAdbRoot(rootDir: string) {
+  configuredRootDir = rootDir;
+}
 
 const ANDROID_KEYCODES: Record<string, number> = {
   HOME: 3,
@@ -38,7 +44,7 @@ export async function runAdb(
   args: string[],
   timeoutMs = 20000,
 ): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync('adb', args, {
+  const { stdout, stderr } = await execFileAsync(getAdbBinary(configuredRootDir), args, {
     timeout: timeoutMs,
     maxBuffer: 20 * 1024 * 1024,
   });
@@ -46,7 +52,7 @@ export async function runAdb(
 }
 
 export async function runAdbBuffer(args: string[], timeoutMs = 15000): Promise<Buffer> {
-  const { stdout } = await execFileAsync('adb', args, {
+  const { stdout } = await execFileAsync(getAdbBinary(configuredRootDir), args, {
     encoding: 'buffer',
     timeout: timeoutMs,
     maxBuffer: 32 * 1024 * 1024,

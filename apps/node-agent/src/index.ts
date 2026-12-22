@@ -232,6 +232,22 @@ async function handleRpc(method: string, params: Record<string, unknown>): Promi
       );
       return { tarBase64: Buffer.from(stdout).toString('base64') };
     }
+    case 'phone.snapshot.import': {
+      const vol = `${String(params.containerName)}-data`;
+      const tmpTar = path.join(os.tmpdir(), `zeno-snap-${Date.now()}.tar.gz`);
+      fs.writeFileSync(tmpTar, Buffer.from(String(params.tarBase64 || ''), 'base64'));
+      try {
+        await runCmd('docker', ['volume', 'create', vol], 15000);
+        await runCmd(
+          'docker',
+          ['run', '--rm', '-v', `${vol}:/data`, '-v', `${tmpTar}:/snap.tar.gz:ro`, 'alpine', 'sh', '-c', 'rm -rf /data/* && tar xzf /snap.tar.gz -C /data'],
+          300000,
+        );
+        return { restored: true, volume: vol };
+      } finally {
+        fs.rmSync(tmpTar, { force: true });
+      }
+    }
 
     case 'real.connect': {
       if (params.pairAddress && params.pairCode) {
